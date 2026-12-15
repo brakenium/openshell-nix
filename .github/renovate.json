@@ -1,0 +1,28 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "enabledManagers": ["custom.regex"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "OpenShell release tag",
+      "managerFilePatterns": ["/^pkgs\\/openshell\\.nix$/"],
+      "matchStrings": ["^\\s*version = \"(?<currentValue>\\d+\\.\\d+\\.\\d+)\";"],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "ai-openshell/openshell",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "description": "NVIDIA base image tag and digest",
+      "managerFilePatterns": ["/^pkgs\\/agent-image\\.nix$/"],
+      "matchStrings": [
+        "imageDigest = \"(?<currentDigest>sha256:[a-f0-9]+)\";[\\s\\S]*?finalImageTag = \"(?<currentValue>[^\"]+)\";"
+      ],
+      "datasourceTemplate": "docker",
+      "depNameTemplate": "nvcr.io/nvidia/base/ubuntu",
+      "autoReplaceStringTemplate": "imageDigest = \"{{#if newDigest}}{{{newDigest}}}{{else}}{{{currentDigest}}}{{/if}}\";\n    sha256 = baseHash;\n    finalImageTag = \"{{#if newValue}}{{{newValue}}}{{else}}{{{currentValue}}}{{/if}}\";"
+    }
+  ],
+  "labels": ["dependencies"],
+  "gitAuthor": "\"niumside[bot]\" <niumside-bot@users.noreply.github.com>"
+}

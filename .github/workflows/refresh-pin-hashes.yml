@@ -1,0 +1,36 @@
+name: Refresh pin hashes
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+jobs:
+  refresh:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.event.pull_request.head.ref, 'renovate/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+      - name: Install Nix
+        uses: NixOS/nix-installer-action@525a109640dd0e2661aece85cabc342927c86c4e # v1.1.0
+        with:
+          extra-conf: |
+            experimental-features = nix-command flakes
+            access-tokens = github.com=${{ github.token }}
+      - run: python3 scripts/refresh_pin_hashes.py
+      - name: Push refreshed hashes into the Renovate PR
+        run: |
+          git config user.name "niumside[bot]"
+          git config user.email "niumside-bot@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Hashes already current"
+            exit 0
+          fi
+          git commit -m "chore: refresh derived pin hashes"
+          git push origin "HEAD:${{ github.event.pull_request.head.ref }}"

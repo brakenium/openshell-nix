@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Validate flake
+    runs-on: ubuntu-26.04
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      any-jobs: ${{ steps.matrix.outputs.any-jobs }}
+      manifest-version: ${{ steps.matrix.outputs.manifest-version }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Nix
+        uses: NixOS/nix-installer-action@525a109640dd0e2661aece85cabc342927c86c4e # v1.1.0
+        with:
+          extra-conf: |
+            experimental-features = nix-command flakes
+
+      - name: Enable GH Actions cache
+        uses: Mic92/hestia@dfed9ced335d28978ba74e513939a10db1f71025 # v3.1.0
+
+      - name: Determinate Nix Flake Checker
+        uses: DeterminateSystems/flake-checker-action@786422608c7bded2bbc9741ad9f91356842bf520 # v14
+        with:
+          fail-mode: true
+          send-statistics: false
+          nixpkgs-keys: nixpkgs
+
+      - id: matrix
+        name: Generate nix flake check build matrix
+        uses: Mic92/hestia/matrix@dfed9ced335d28978ba74e513939a10db1f71025 # v3.1.0
+        with:
+          flake: ".#ciChecks"
+          nix-eval-jobs: "nix run nixpkgs#nix-eval-jobs -- --force-recurse"
+          runner-map: |
+            x86_64-linux=ubuntu-26.04
+            aarch64-linux=ubuntu-26.04-arm
+
+  checks:
+    name: ${{ matrix.name }} (${{ matrix.system }})
+    needs: validate
+    if: needs.validate.outputs.any-jobs == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.validate.outputs.matrix) }}
+    steps:
+      - name: Install Nix
+        uses: NixOS/nix-installer-action@525a109640dd0e2661aece85cabc342927c86c4e # v1.1.0
+        with:
+          extra-conf: |
+            experimental-features = nix-command flakes
+
+      - name: Enable GH Actions cache
+        uses: Mic92/hestia@dfed9ced335d28978ba74e513939a10db1f71025 # v3.1.0
+        with:
+          wait-manifest-version: ${{ needs.validate.outputs.manifest-version }}
+
+      - name: Prefetch drv closure
+        run: '"$HESTIA_BIN" prefetch ${{ matrix.installables }}'
+
+      - run: nix build -L ${{ matrix.installables }}
