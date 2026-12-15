@@ -1,0 +1,135 @@
+{ pkgs, module }:
+
+# Evaluate the Home Manager module without adding home-manager as a flake
+# input: stub the three HM option namespaces the module writes to. The shipped
+# scripts are built here too, so the assertions run against their real text.
+let
+  inherit (pkgs) lib;
+  stubs = { lib, ... }: {
+    options = {
+      xdg.configFile = lib.mkOption {
+        type = lib.types.attrsOf lib.types.attrs;
+        default = { };
+      };
+      systemd.user.services = lib.mkOption {
+        type = lib.types.attrsOf lib.types.attrs;
+        default = { };
+      };
+      home.packages = lib.mkOption {
+        type = lib.types.listOf lib.types.package;
+        default = [ ];
+      };
+    };
+  };
+  evalWith =
+    settings:
+    lib.evalModules {
+      specialArgs = { inherit pkgs; };
+      modules = [
+        stubs
+        module
+        {
+          programs.opencode.openshell = {
+            enable = true;
+            policy.zones.example = {
+              host = "**.example.com";
+              exceptions.www = { };
+            };
+            policy.localServices.foo = {
+              host = "foo.internal";
+              port = 8080;
+              allowedIps = [ "10.0.0.0/8" ];
+            };
+          };
+        }
+        { programs.opencode.openshell = settings; }
+      ];
+    };
+  configFor = settings: (evalWith settings).config;
+  tomlFor = settings: (configFor settings).xdg.configFile."openshell/gateway.toml".text;
+  succeeds = settings: (lib.tryEval (tomlFor settings)).success;
+
+  ev = evalWith { };
+  defaultToml = tomlFor { };
+  dockerToml = tomlFor {
+    gateway.computeDriver = "docker";
+    mounts = [
+      {
+        source = "/host";
+        target = "/sandbox/host";
+      }
+    ];
+  };
+
+  # The launcher is in home.packages; the setup script is reachable through
+  # the unit's ExecStart string.
+  launcherFor =
+    settings:
+    lib.findFirst (p: (p.name or "") == "opencode-openshell") null (configFor settings).home.packages;
+  setupFor =
+    settings:
+    lib.removeSuffix "/bin/openshell-nix-setup" (configFor settings)
+    .systemd.user.services.openshell-nix-setup.Service.ExecStart;
+  gatewayPreFor =
+    settings:
+    lib.concatStringsSep " " (
+      map toString (configFor settings).systemd.user.services.openshell-gateway.Service.ExecStartPre
+    );
+
+  checks = {
+    ipv6DisabledByDefault = lib.hasInfix ''policy_dns_ipv6_egress = "disabled"'' defaultToml;
+    ipv6CidrRejected = !(succeeds { policy.extraAllowedRanges = [ "2001:db8::/32" ]; });
+    ipv6EscapeHatch = succeeds {
+      gateway.ipv6DnsEgress = "auto";
+      policy.extraAllowedRanges = [ "2001:db8::/32" ];
+    };
+    dockerBindMounts = lib.hasInfix "enable_bind_mounts = true" dockerToml;
+    dockerIpv6Disabled = lib.hasInfix ''policy_dns_ipv6_egress = "disabled"'' dockerToml;
+    dockerNoPodmanKeys = !(lib.hasInfix "podman" dockerToml);
+    tlsGenerateCerts = lib.hasInfix "generate-certs" (gatewayPreFor { });
+    plaintextNoGenerateCerts =
+      !(lib.hasInfix "generate-certs" (gatewayPreFor {
+        gateway.disableTls = true;
+      }));
+  };
+
+  result = builtins.toJSON {
+    services = builtins.attrNames ev.config.systemd.user.services;
+    configFiles = builtins.attrNames ev.config.xdg.configFile;
+    packages = map (p: p.name or "?") ev.config.home.packages;
+    inherit checks;
+  };
+in
+assert lib.all (x: x) (lib.attrValues checks);
+pkgs.runCommand "openshell-nix-hm-eval"
+  {
+    launcher = launcherFor { };
+    noProviderLauncher = launcherFor { policy.providers.opencode-go.enable = false; };
+    setup = setupFor { };
+    plaintextSetup = setupFor { gateway.disableTls = true; };
+    noProviderSetup = setupFor { policy.providers.opencode-go.enable = false; };
+    resultFile = pkgs.writeText "openshell-nix-hm-eval.json" result;
+  }
+  ''
+    # The launcher must detach (no surprise scratch shell) and attach the
+    # provider only when the provider is enabled.
+    grep -q -- '--detach' "$launcher/bin/opencode-openshell"
+    grep -q -- '--provider "opencode-go"' "$launcher/bin/opencode-openshell"
+    ! grep -q -- '--provider' "$noProviderLauncher/bin/opencode-openshell"
+
+    # The registered scheme follows disableTls; registration checks the NAME
+    # field via structured output, not the TYPE column of the table.
+    grep -q 'https://127.0.0.1:17670' "$setup/bin/openshell-nix-setup"
+    ! grep -q 'http://127.0.0.1:17670' "$setup/bin/openshell-nix-setup"
+    grep -q -- 'gateway list -o json' "$setup/bin/openshell-nix-setup"
+    grep -q 'http://127.0.0.1:17670' "$plaintextSetup/bin/openshell-nix-setup"
+    ! grep -q 'https://127.0.0.1:17670' "$plaintextSetup/bin/openshell-nix-setup"
+
+    # Provider setup disappears with the provider, not just its policy endpoints.
+    grep -q 'profile import' "$setup/bin/openshell-nix-setup"
+    grep -q 'provider create' "$setup/bin/openshell-nix-setup"
+    ! grep -q 'profile import' "$noProviderSetup/bin/openshell-nix-setup"
+    ! grep -q 'provider create' "$noProviderSetup/bin/openshell-nix-setup"
+
+    cp "$resultFile" "$out"
+  ''
