@@ -1,0 +1,147 @@
+{
+  pkgs,
+  openshell,
+  agent,
+  policy,
+  settings ? { },
+  providerName ? "opencode-go",
+}:
+
+# Agent OCI image + launcher. No bind mount and no auth material by default:
+# the project is uploaded to /sandbox, the agent runs there, and changes are
+# downloaded back. The opt-in `mounts` setting bypasses that isolation.
+# `providerName = null` attaches no provider (omit --provider).
+let
+  inherit (pkgs) lib;
+  imageName = "openshell/${agent.name}";
+  imageTag = openshell.version;
+  imageRef = "${imageName}:${imageTag}";
+
+  # two pinned hashes, one per arch, for the same multi-arch
+  # index digest. Ceiling: a new base image digest needs both hashes refreshed
+  # (fakeHash probe on dockerTools.pullImage for each arch).
+  baseHash =
+    {
+      amd64 = "sha256-Mk0I+FXRBDjH5NuG9os6LdADs0jCggAuioZKulG9OE4=";
+      arm64 = "sha256-922yLS/NM3LWnklDfeHvCS1CvMtofSmqNbbpDYS3d7Y=";
+    }
+    .${pkgs.stdenv.hostPlatform.go.GOARCH};
+
+  base = pkgs.dockerTools.pullImage {
+    imageName = "nvcr.io/nvidia/base/ubuntu";
+    imageDigest = "sha256:83f1b064a50512287718d82b40a56aa22f8bf79d3031aa966cc82ae863bfa01d";
+    sha256 = baseHash;
+    finalImageTag = "24.04";
+  };
+
+  image = pkgs.dockerTools.buildLayeredImage {
+    name = imageName;
+    tag = imageTag;
+    fromImage = base;
+    contents = [ agent.package ] ++ agent.tools ++ agent.baseTools;
+    config = {
+      WorkingDir = "/sandbox";
+      Entrypoint = [ agent.bin ];
+      Env = [
+        "PATH=${lib.makeBinPath ([ agent.package ] ++ agent.tools ++ agent.baseTools)}:/usr/bin:/bin"
+        "SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
+      ];
+    };
+  };
+
+  mounts = settings.mounts or [ ];
+  policySettings = {
+    agentBin = agent.bin;
+    inherit (agent) binaries;
+  }
+  // lib.removeAttrs settings [ "mounts" ];
+  policyFile = pkgs.writeText "openshell-${agent.name}-policy.yaml" (
+    policy.toYAML (policy.mkPolicy policySettings)
+  );
+
+  # RFC 0006 ignores the non-selected driver block, so emit both keys: mounts
+  # then work regardless of which driver the gateway runs.
+  driverMounts = map (m: {
+    type = "bind";
+    inherit (m) source;
+    inherit (m) target;
+    read_only = m.readOnly;
+  }) mounts;
+  driverConfigJson = builtins.toJSON {
+    podman.mounts = driverMounts;
+    docker.mounts = driverMounts;
+  };
+
+  launcher = pkgs.writeShellApplication {
+    name = "${agent.name}-openshell";
+    runtimeInputs = [
+      openshell.cli
+      pkgs.coreutils
+    ];
+    text = ''
+      cli="${openshell.cli}/bin/openshell"
+      project="''${OPENSHELL_NIX_PROJECT:-$PWD}"
+      name="openshell-${agent.name}-$(basename "$project" | tr -c '[:alnum:]-' '-' | tr '[:upper:]' '[:lower:]')-$$"
+      configDir="$HOME/${agent.configDir}"
+
+      createArgs=(
+        --name "$name"
+        --from "${imageRef}"
+        --policy "${policyFile}"
+        --detach
+        ${lib.optionalString (providerName != null) ''--provider "${providerName}"''}
+        --env XDG_CONFIG_HOME=/sandbox/.config
+      )
+      ${
+        if mounts == [ ] then
+          ""
+        else
+          ''
+            createArgs+=(--driver-config-json ${lib.escapeShellArg driverConfigJson})
+          ''
+      }
+
+      "$cli" sandbox create "''${createArgs[@]}"
+
+      # Install cleanup before any upload: a failed upload must not leak the
+      # sandbox. Always bring changes back, even when a later step fails.
+      downloaded=0
+      finish() {
+        if (( downloaded == 0 )); then
+          downloaded=1
+          echo "Downloading /sandbox -> $project" >&2
+          if "$cli" sandbox download "$name" /sandbox "$project"; then
+            if [[ -z "''${OPENSHELL_NIX_KEEP:-}" ]]; then
+              "$cli" sandbox delete "$name" || true
+            fi
+          else
+            echo "ERROR: download failed; sandbox '$name' kept for recovery" >&2
+          fi
+        fi
+      }
+      trap finish EXIT
+
+      "$cli" sandbox upload "$name" "$project" /sandbox
+      if [[ -d "$configDir" ]]; then
+        "$cli" sandbox upload "$name" "$configDir" /sandbox/.config/opencode
+      fi
+
+      cmd=( "${agent.bin}" )
+      if (( $# > 0 )); then cmd+=( "${agent.subcommand}" "$@" ); fi
+      "$cli" sandbox exec "$name" -- "''${cmd[@]}"
+    '';
+  };
+in
+{
+  inherit
+    base
+    image
+    imageName
+    imageTag
+    imageRef
+    policyFile
+    policySettings
+    launcher
+    driverConfigJson
+    ;
+}

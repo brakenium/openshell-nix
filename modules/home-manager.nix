@@ -1,0 +1,707 @@
+{
+  openshellFor,
+  agentFor,
+  agentImageFor,
+  policy,
+}:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.programs.opencode.openshell;
+  openshell = openshellFor pkgs;
+  agent = agentFor pkgs;
+
+  str = lib.types.str;
+  bool = lib.types.bool;
+  port = lib.types.port;
+
+  exceptionType = lib.types.submodule {
+    options = {
+      host = lib.mkOption {
+        type = lib.types.nullOr str;
+        default = null;
+        description = "Override host for this exception (default: zone host with `**` replaced by the exception name).";
+      };
+      port = lib.mkOption {
+        type = lib.types.nullOr port;
+        default = null;
+      };
+      path = lib.mkOption {
+        type = str;
+        default = "/**";
+      };
+      protocol = lib.mkOption {
+        type = lib.types.enum [
+          "rest"
+          "mcp"
+        ];
+        default = "rest";
+      };
+      access = lib.mkOption {
+        type = lib.types.enum [
+          "read-only"
+          "read-write"
+          "full"
+          "gitFetch"
+          "gitPush"
+        ];
+        default = "read-only";
+        description = "read-only/read-write/full are access presets; gitFetch is GET-only plus git-upload-pack, gitPush adds git-receive-pack.";
+      };
+    };
+  };
+
+  zoneType = lib.types.submodule {
+    options = {
+      host = lib.mkOption {
+        type = str;
+        description = "DNS glob, at least 3 labels; `**` only as the whole first label.";
+      };
+      port = lib.mkOption {
+        type = port;
+        default = 443;
+      };
+      default = lib.mkOption {
+        type = lib.types.enum [
+          "deny"
+          "allow"
+        ];
+        default = "deny";
+      };
+      exceptions = lib.mkOption {
+        type = lib.types.attrsOf exceptionType;
+        default = { };
+      };
+    };
+  };
+
+  serviceType = lib.types.submodule {
+    options = {
+      host = lib.mkOption { type = str; };
+      port = lib.mkOption { type = port; };
+      allowedIps = lib.mkOption {
+        type = lib.types.listOf str;
+        default = [ ];
+        description = "Private ranges to add to the shared allowed_ips list.";
+      };
+      protocol = lib.mkOption {
+        type = lib.types.enum [
+          "rest"
+          "mcp"
+        ];
+        default = "rest";
+      };
+      access = lib.mkOption {
+        type = lib.types.enum [
+          "read-only"
+          "read-write"
+          "full"
+        ];
+        default = "read-write";
+      };
+    };
+  };
+
+  mountType = lib.types.submodule {
+    options = {
+      source = lib.mkOption { type = str; };
+      target = lib.mkOption { type = str; };
+      readOnly = lib.mkOption {
+        type = bool;
+        default = true;
+      };
+    };
+  };
+
+  # HM submodule values are plain attrsets, but `null` defaults must be
+  # dropped so lib/policy.nix's `or` fallbacks still apply.
+  cleanZones = lib.mapAttrs (_: z: {
+    inherit (z) host port default;
+    exceptions = lib.mapAttrs (
+      _: e:
+      lib.filterAttrs (_: v: v != null) {
+        inherit (e)
+          host
+          port
+          path
+          protocol
+          access
+          ;
+      }
+    ) z.exceptions;
+  }) cfg.policy.zones;
+
+  provider = cfg.policy.providers.opencode-go;
+
+  policySettings = {
+    mode = cfg.policy.mode;
+    publicRead = cfg.policy.publicRead;
+    zones = cleanZones;
+    localServices = cfg.policy.localServices;
+    extraAllowedRanges = cfg.policy.extraAllowedRanges;
+    filesystemReadOnly = cfg.policy.filesystemReadOnly;
+    filesystemReadWrite = cfg.policy.filesystemReadWrite;
+    providers = lib.optionalAttrs provider.enable {
+      opencode-go = {
+        inherit (provider) enable paths;
+        inherit (provider) endpoint;
+      };
+    };
+    inherit (cfg) mounts;
+  };
+
+  # providerName = null: the launcher omits --provider, so a disabled provider
+  # is absent end to end (no profile, no provider create, no attach).
+  agentImage = agentImageFor pkgs policySettings (if provider.enable then "opencode-go" else null);
+  allowedIps = policy.allowedIpsFor { inherit (policySettings) extraAllowedRanges localServices; };
+
+  # Bare CLI name gets the nixpkgs binary; an absolute path uses the host's
+  # binary, avoiding the nixpkgs-CLI / distro-service mismatch on Arch etc.
+  containerCliPkgs =
+    if lib.hasPrefix "/" cfg.gateway.containerCli then
+      [ ]
+    else if cfg.gateway.containerCli == "podman" then
+      [ pkgs.podman ]
+    else if cfg.gateway.containerCli == "docker" then
+      [ pkgs.docker-client ]
+    else
+      [ ];
+
+  nat64List = lib.concatMapStringsSep ", " (p: ''"${p}"'') cfg.gateway.nat64Prefixes;
+
+  # Provider profile (no secrets): `profile import` puts it in the gateway's
+  # store; `provider create` puts the credential there too, from sops files.
+  profile = {
+    id = "opencode-go";
+    display_name = "OpenCode Go";
+    description = "OpenCode inference via OPENCODE_API_KEY";
+    category = "inference";
+    inference_capable = true;
+    credentials = [
+      (
+        {
+          name = "api_key";
+          description = "OpenCode API key";
+          env_vars = [ "OPENCODE_API_KEY" ];
+          required = true;
+          auth_style = "bearer";
+          header_name = "authorization";
+        }
+        // lib.optionalAttrs (provider.tokenExchange != null) {
+          refresh = {
+            strategy = "oauth2_client_credentials";
+            token_url = provider.tokenExchange.tokenEndpoint;
+            material = [
+              {
+                name = "client_id";
+                required = true;
+                secret = false;
+              }
+              {
+                name = "client_secret";
+                required = true;
+                secret = true;
+              }
+            ];
+          };
+        }
+      )
+    ];
+    discovery.credentials = [ "api_key" ];
+    endpoints = map (path: {
+      host = provider.endpoint.host;
+      port = provider.endpoint.port;
+      inherit path;
+      protocol = "rest";
+      access = "read-write";
+      enforcement = cfg.policy.mode;
+      allowed_ips = allowedIps;
+    }) provider.paths;
+    inherit (provider) binaries;
+  };
+  profileFile = pkgs.writeText "openshell-opencode-go.json" (builtins.toJSON profile);
+
+  # Keep the implicit IPv4-only deny explicit: while IPv6 DNS egress is
+  # disabled, an operator-injected IPv6 CIDR must fail the build rather than
+  # silently opening v6. lib/policy.nix stays generic for IPv6 consumers.
+  gatewayToml =
+    assert lib.assertMsg
+      (cfg.gateway.ipv6DnsEgress != "disabled" || lib.all (ip: !(lib.hasInfix ":" ip)) allowedIps)
+      "openshell-nix: an IPv6 CIDR in policy.extraAllowedRanges or localServices.*.allowedIps requires gateway.ipv6DnsEgress = \"auto\" or \"enabled\"";
+    ''
+      [openshell]
+      version = 2
+
+      [openshell.gateway]
+      bind_address = "${cfg.gateway.bindAddress}:${toString cfg.gateway.port}"
+      compute_driver = "${cfg.gateway.computeDriver}"
+      disable_tls = ${lib.boolToString cfg.gateway.disableTls}
+      driver_dir = "${openshell.drivers}/bin"
+
+      [gateway.auth]
+      allow_unauthenticated_users = ${lib.boolToString cfg.gateway.allowUnauthenticatedUsers}
+
+      [openshell.drivers.${cfg.gateway.computeDriver}]
+      default_image = "${cfg.gateway.defaultImage}"
+      sandbox_runtime_image = "openshell/sandbox:${openshell.version}"
+      supervisor_image = "openshell/supervisor:${openshell.version}"
+      image_pull_policy = "if-not-present"
+      allow_driver_config = ${lib.boolToString (cfg.mounts != [ ])}
+      enable_bind_mounts = ${lib.boolToString (cfg.mounts != [ ])}
+      policy_dns_ipv6_egress = "${cfg.gateway.ipv6DnsEgress}"
+      ${lib.optionalString (cfg.gateway.nat64Prefixes != [ ]) "nat64_prefixes = [ ${nat64List} ]"}
+      ${lib.optionalString (cfg.gateway.socketPath != null) ''socket_path = "${cfg.gateway.socketPath}"''}
+      ${lib.optionalString (
+        cfg.gateway.hostGatewayIp != null
+      ) ''host_gateway_ip = "${cfg.gateway.hostGatewayIp}"''}
+
+      ${cfg.gateway.extraConfig}
+    '';
+
+  gatewayEnv =
+    lib.concatStringsSep "\n" (lib.mapAttrsToList (k: v: "${k}=${v}") cfg.gateway.environment) + "\n";
+
+  images = [
+    {
+      name = "openshell/sandbox";
+      tag = openshell.version;
+      path = openshell.sandboxImage;
+    }
+    {
+      name = "openshell/supervisor";
+      tag = openshell.version;
+      path = openshell.supervisorImage;
+    }
+    {
+      name = agentImage.imageName;
+      tag = agentImage.imageTag;
+      path = agentImage.image;
+    }
+  ];
+
+  secretFile =
+    if provider.tokenExchange != null then
+      provider.tokenExchange.secretEnvFile
+    else
+      cfg.credentialEnvFile;
+
+  createArgs =
+    if provider.tokenExchange != null then "--runtime-credentials" else "--credential OPENCODE_API_KEY";
+
+  refreshArgs =
+    if provider.tokenExchange != null then
+      ''
+        openshell provider refresh configure opencode-go \
+          --credential-key OPENCODE_API_KEY \
+          --strategy oauth2-client-credentials \
+          --material client_id=${lib.escapeShellArg provider.tokenExchange.clientId} \
+          --secret-material-env client_secret=OPENSHELL_CLIENT_SECRET \
+          --secret-material-key client_secret
+      ''
+    else
+      "";
+
+  # Landlock ABI 3 / seccomp notify cannot be checked cheaply
+  # from userspace; the real gate is upstream's fail-closed enforcement probe,
+  # so a bad kernel shows up at sandbox launch, not here. Upgrade path: read
+  # /sys/kernel/security/lsm + probe once upstream exposes one. Read-only: no
+  # root actions, no auto-repair. Host glibc needs no check (the gateway links
+  # the store glibc); systemd user units are the real host gate.
+  preflight = pkgs.writeShellApplication {
+    name = "openshell-nix-preflight";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.gnugrep
+    ]
+    ++ containerCliPkgs;
+    text = ''
+      cli=${lib.escapeShellArg cfg.gateway.containerCli}
+      driver=${lib.escapeShellArg cfg.gateway.computeDriver}
+      user="''${USER:-$(id -un)}"
+      failures=()
+      warnings=()
+      fail() { failures+=("$1"); }
+
+      command -v systemctl >/dev/null 2>&1 || fail "systemctl not found: systemd user units are required"
+      command -v "$cli" >/dev/null 2>&1 || fail "container CLI $cli not found: install it or set gateway.containerCli to an absolute path"
+
+      if [[ "$driver" == "podman" ]]; then
+        # `podman info` works without the user socket; the gateway's podman
+        # system service does not, so require the socket itself.
+        systemctl --user is-active podman.socket >/dev/null 2>&1 || \
+          fail "rootless Podman socket is not active: systemctl --user enable --now podman.socket"
+      elif ! "$cli" info >/dev/null 2>&1 && [[ ! -S /var/run/docker.sock ]]; then
+        fail "Docker daemon unreachable: start the daemon or fix /var/run/docker.sock permissions"
+      fi
+
+      for f in /etc/subuid /etc/subgid; do
+        if [[ ! -r "$f" ]] || ! grep -qw -- "$user" "$f"; then
+          fail "$f has no entry for $user: add a subuid/subgid range (usermod --add-subuids/--add-subgids)"
+        fi
+      done
+
+      cgroupFs="$(stat -fc %T /sys/fs/cgroup 2>/dev/null || true)"
+      if [[ "$cgroupFs" != "cgroup2fs" ]]; then
+        fail "/sys/fs/cgroup is not cgroup2fs: enable the unified cgroup hierarchy"
+      fi
+
+      # sort -V on uname -r is a heuristic for "kernel >= 6.2";
+      # vendor kernel suffixes sort as part of the version, good enough here.
+      kernel="$(uname -r)"
+      oldest="$(printf '%s\n%s\n' "6.2" "$kernel" | sort -V | head -n 1)"
+      if [[ "$oldest" != "6.2" ]]; then
+        fail "kernel $kernel < 6.2: Landlock ABI 3 needs 6.2+"
+      fi
+
+      if command -v loginctl >/dev/null 2>&1; then
+        linger="$(loginctl show-user "$user" -p Linger --value 2>/dev/null || true)"
+        if [[ "$linger" != "yes" ]]; then
+          warnings+=("linger off for $user: loginctl enable-linger $user (only needed for unattended user units)")
+        fi
+      fi
+
+      if (( ''${#warnings[@]} > 0 )); then
+        printf 'openshell-nix-preflight: warning: %s\n' "''${warnings[@]}" >&2
+      fi
+      if (( ''${#failures[@]} > 0 )); then
+        {
+          echo "openshell-nix-preflight: host prerequisites missing (systemd + glibc >= 2.28):"
+          printf '  - %s\n' "''${failures[@]}"
+        } >&2
+        exit 1
+      fi
+      echo "openshell-nix-preflight: OK"
+    '';
+  };
+
+  # Plaintext gateways must be registered as http://: an https:// registration
+  # means mTLS and every CLI call then fails the handshake.
+  gatewayUrl = "${
+    if cfg.gateway.disableTls then "http" else "https"
+  }://${cfg.gateway.bindAddress}:${toString cfg.gateway.port}";
+
+  setupScript = pkgs.writeShellApplication {
+    name = "openshell-nix-setup";
+    runtimeInputs = [
+      openshell.cli
+      pkgs.coreutils
+      pkgs.jq
+      preflight
+    ]
+    ++ containerCliPkgs;
+    text = ''
+      openshell-nix-preflight
+      cli=${lib.escapeShellArg cfg.gateway.containerCli}
+      export XDG_CONFIG_HOME="''${XDG_CONFIG_HOME:-$HOME/.config}"
+      export XDG_STATE_HOME="''${XDG_STATE_HOME:-$HOME/.local/state}"
+      export OPENSHELL_LOCAL_TLS_DIR="$XDG_STATE_HOME/openshell/tls"
+      stateDir="$XDG_STATE_HOME/openshell-nix"
+      mkdir -p "$stateDir"
+
+      ${lib.concatMapStringsSep "\n" (i: ''
+        "$cli" image inspect "${i.name}:${i.tag}" >/dev/null 2>&1 || "$cli" load -i "${i.path}"
+      '') images}
+
+      # Match the NAME field only: the table's TYPE column reads "local" for
+      # every non-remote gateway, which is also the default gateway.name.
+      openshell gateway list -o json |
+        jq -e --arg n "${cfg.gateway.name}" ${lib.escapeShellArg "any(.[]; .name == $n)"} >/dev/null || \
+        openshell gateway add "${gatewayUrl}" --local --name "${cfg.gateway.name}"
+
+      # The exit status alone is not readiness: a gateway that answers but is
+      # unhealthy prints Disconnected and still exits 0.
+      ready=0
+      for _ in $(seq 1 30); do
+        if openshell status -o json 2>/dev/null |
+          jq -e ${lib.escapeShellArg ".status == \"connected\""} >/dev/null; then
+          ready=1
+          break
+        fi
+        sleep 1
+      done
+      if (( ready == 0 )); then
+        openshell status >&2 || true
+        echo "openshell-nix: gateway not ready after 30s (see openshell status above)" >&2
+        exit 1
+      fi
+
+      ${lib.optionalString provider.enable ''
+        if [[ ! -e "$stateDir/profile-imported" ]]; then
+          openshell profile import -f "${profileFile}"
+          touch "$stateDir/profile-imported"
+        fi
+        if [[ ! -e "$stateDir/provider-created" ]]; then
+          ${lib.optionalString (secretFile != null) ''
+            if [[ ! -f "${secretFile}" ]]; then
+              echo "openshell-nix: secret env file ${secretFile} is missing" >&2
+              exit 1
+            fi
+            set -a
+            . "${secretFile}"
+            set +a
+          ''}
+          openshell provider create --name opencode-go --type opencode-go \
+            ${createArgs} ${lib.concatMapStringsSep " " lib.escapeShellArg cfg.extraProviderCreateArgs}
+          ${refreshArgs}
+          touch "$stateDir/provider-created"
+        fi
+      ''}
+    '';
+  };
+in
+{
+  options.programs.opencode.openshell = {
+    enable = lib.mkEnableOption "OpenShell-sandboxed OpenCode (gateway, images, policy, launcher)";
+
+    cliPackage = lib.mkOption {
+      type = lib.types.package;
+      default = openshell.cli;
+      description = "OpenShell CLI built from source.";
+    };
+    gatewayPackage = lib.mkOption {
+      type = lib.types.package;
+      default = openshell.gateway;
+      description = "OpenShell gateway built from source.";
+    };
+
+    gateway = {
+      bindAddress = lib.mkOption {
+        type = str;
+        default = "127.0.0.1";
+      };
+      port = lib.mkOption {
+        type = port;
+        default = 17670;
+      };
+      name = lib.mkOption {
+        type = str;
+        default = "local";
+        description = "Name used with `openshell gateway add --local`; setup matches this exact NAME, not the table's TYPE column.";
+      };
+      computeDriver = lib.mkOption {
+        type = lib.types.enum [
+          "podman"
+          "docker"
+        ];
+        default = "podman";
+      };
+      containerCli = lib.mkOption {
+        type = str;
+        default = cfg.gateway.computeDriver;
+        description = "CLI used to load images at activation. Bare 'podman'/'docker' uses the nixpkgs binary; an absolute path uses the host's binary.";
+      };
+      socketPath = lib.mkOption {
+        type = lib.types.nullOr str;
+        default = null;
+        description = "socket_path in the driver table (valid for podman and docker).";
+      };
+      hostGatewayIp = lib.mkOption {
+        type = lib.types.nullOr str;
+        default = null;
+        description = "host_gateway_ip in the driver table (docker: bridge mode only).";
+      };
+      ipv6DnsEgress = lib.mkOption {
+        type = lib.types.enum [
+          "disabled"
+          "auto"
+          "enabled"
+        ];
+        default = "disabled";
+        description = "policy_dns_ipv6_egress in the driver table; 'disabled' gives empty AAAA answers so dual-stack clients fall back to IPv4.";
+      };
+      nat64Prefixes = lib.mkOption {
+        type = lib.types.listOf str;
+        default = [ ];
+        description = "nat64_prefixes (RFC 6052 /32../96) emitted in the driver table when non-empty; gateway validates at startup.";
+      };
+      defaultImage = lib.mkOption {
+        type = str;
+        default = "nvcr.io/nvidia/base/ubuntu:24.04";
+      };
+      disableTls = lib.mkOption {
+        type = bool;
+        default = false;
+        description = "Run the gateway in plaintext: register it as http:// and skip cert generation.";
+      };
+      allowUnauthenticatedUsers = lib.mkOption {
+        type = bool;
+        default = true;
+      };
+      environment = lib.mkOption {
+        type = lib.types.attrsOf str;
+        default = {
+          OPENSHELL_TELEMETRY_ENABLED = "false";
+        };
+        description = "Contents of gateway.env (non-secret settings; no credentials here).";
+      };
+      extraConfig = lib.mkOption {
+        type = lib.types.lines;
+        default = "";
+        description = "Extra TOML appended to gateway.toml.";
+      };
+    };
+
+    policy = {
+      mode = lib.mkOption {
+        type = lib.types.enum [
+          "enforce"
+          "audit"
+        ];
+        default = "enforce";
+        description = "Enforcement on every inspected endpoint. Upstream's YAML default is audit.";
+      };
+      publicRead = lib.mkOption {
+        type = bool;
+        default = true;
+        description = "Allow GET/HEAD/OPTIONS to public IPv4 unicast on ports 80/443.";
+      };
+      zones = lib.mkOption {
+        type = lib.types.attrsOf zoneType;
+        default = { };
+        description = "Deny-by-default DNS zones with explicit exceptions.";
+      };
+      localServices = lib.mkOption {
+        type = lib.types.attrsOf serviceType;
+        default = { };
+      };
+      extraAllowedRanges = lib.mkOption {
+        type = lib.types.listOf str;
+        default = [ ];
+        description = "Extra CIDRs added to the single shared allowed_ips list.";
+      };
+      filesystemReadOnly = lib.mkOption {
+        type = lib.types.listOf str;
+        default = [
+          "/nix/store"
+          "/usr"
+          "/lib"
+          "/proc"
+          "/etc"
+        ];
+      };
+      filesystemReadWrite = lib.mkOption {
+        type = lib.types.listOf str;
+        default = [
+          "/sandbox"
+          "/tmp"
+          "/dev/null"
+        ];
+      };
+      providers.opencode-go = {
+        enable = lib.mkOption {
+          type = bool;
+          default = true;
+          description = "false removes the provider end to end: no policy endpoints, no profile import, no provider create, no launcher --provider.";
+        };
+        endpoint = {
+          host = lib.mkOption {
+            type = str;
+            default = "opencode.ai";
+          };
+          port = lib.mkOption {
+            type = port;
+            default = 443;
+          };
+        };
+        paths = lib.mkOption {
+          type = lib.types.listOf str;
+          default = policy.presets.opencodeInference.paths;
+          description = "Provider endpoint paths (see the note in lib/presets.nix).";
+        };
+        binaries = lib.mkOption {
+          type = lib.types.listOf str;
+          default = agent.binaries;
+          description = "Real in-image binary paths.";
+        };
+        tokenExchange = lib.mkOption {
+          type = lib.types.nullOr (
+            lib.types.submodule {
+              options = {
+                tokenEndpoint = lib.mkOption {
+                  type = str;
+                  description = "OAuth2 token endpoint minting the OpenCode key.";
+                };
+                clientId = lib.mkOption { type = str; };
+                secretEnvFile = lib.mkOption {
+                  type = str;
+                  description = "sops-nix file defining OPENSHELL_CLIENT_SECRET (read at activation, never in the Nix store).";
+                };
+              };
+            }
+          );
+          default = null;
+        };
+      };
+    };
+
+    mounts = lib.mkOption {
+      type = lib.types.listOf mountType;
+      default = [ ];
+      description = "Opt-in host bind mounts. BYPASSES upload/download isolation: enables allow_driver_config and the driver's enable_bind_mounts.";
+    };
+    credentialEnvFile = lib.mkOption {
+      type = lib.types.nullOr str;
+      default = null;
+      description = "Any env file defining OPENCODE_API_KEY (e.g. a sops-nix secret path); sourced at activation only, never in the Nix store or sandbox.";
+    };
+    extraProviderCreateArgs = lib.mkOption {
+      type = lib.types.listOf str;
+      default = [ ];
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    home.packages = [
+      cfg.cliPackage
+      agentImage.launcher
+      preflight
+    ];
+
+    xdg.configFile."openshell/gateway.toml".text = gatewayToml;
+    xdg.configFile."openshell/gateway.env".text = gatewayEnv;
+
+    systemd.user.services.openshell-gateway = {
+      Unit = {
+        Description = "OpenShell Gateway";
+        After = [ "default.target" ];
+      };
+      Service = {
+        Type = "simple";
+        StateDirectory = "openshell/gateway";
+        Environment = [ "OPENSHELL_LOCAL_TLS_DIR=%h/.local/state/openshell/tls" ];
+        EnvironmentFile = "-%E/openshell/gateway.env";
+        # A plaintext gateway (disableTls) never loads the local TLS dir.
+        ExecStartPre = [
+          "${cfg.gatewayPackage}/bin/openshell-gateway config preflight"
+        ]
+        ++ lib.optionals (!cfg.gateway.disableTls) [
+          "${cfg.gatewayPackage}/bin/openshell-gateway generate-certs --output-dir \${OPENSHELL_LOCAL_TLS_DIR} --server-san host.openshell.internal"
+        ];
+        ExecStart = "${cfg.gatewayPackage}/bin/openshell-gateway";
+        Restart = "on-failure";
+        RestartSec = "5s";
+        PrivateTmp = true;
+        UMask = "0077";
+      };
+      Install.WantedBy = [ "default.target" ];
+    };
+
+    systemd.user.services.openshell-nix-setup = {
+      Unit = {
+        Description = "OpenShell flake: load images, register gateway, import profile, create provider";
+        After = [ "openshell-gateway.service" ];
+        Requires = [ "openshell-gateway.service" ];
+      };
+      Service = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = "${setupScript}/bin/openshell-nix-setup";
+      };
+      Install.WantedBy = [ "default.target" ];
+    };
+  };
+}

@@ -1,0 +1,207 @@
+{
+  description = "NVIDIA OpenShell v0.1.12 built from source, with sandboxed agent config";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+
+  outputs =
+    { self, nixpkgs }:
+    let
+      inherit (nixpkgs) lib;
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+      ];
+      forAllSystems = lib.genAttrs systems;
+      pkgsFor = system: import nixpkgs { inherit system; };
+
+      publicIps = import ./lib/public-ips.nix { inherit lib; };
+      presets = import ./lib/presets.nix { };
+      policy = (import ./lib/policy.nix { inherit lib publicIps presets; }) // {
+        inherit publicIps presets;
+      };
+
+      openshellFor = pkgs: import ./pkgs/openshell.nix { inherit pkgs; };
+      agentFor = pkgs: import ./agents/opencode.nix { inherit pkgs; };
+      agentImageFor =
+        pkgs: settings: providerName:
+        import ./pkgs/agent-image.nix {
+          inherit
+            pkgs
+            policy
+            settings
+            providerName
+            ;
+          openshell = openshellFor pkgs;
+          agent = agentFor pkgs;
+        };
+
+      packagesFor =
+        pkgs:
+        let
+          o = openshellFor pkgs;
+          a = agentImageFor pkgs { } "opencode-go";
+        in
+        {
+          default = o.cli;
+          openshell = o.cli;
+          openshell-gateway = o.gateway;
+          openshell-driver-podman = o.driverPodman;
+          openshell-driver-docker = o.driverDocker;
+          openshell-drivers = o.drivers;
+          openshell-supervisor = o.supervisor;
+          openshell-sandbox = o.sandbox;
+          sandbox-image = o.sandboxImage;
+          supervisor-image = o.supervisorImage;
+          agent-image = a.image;
+          opencode-openshell = a.launcher;
+        };
+    in
+    {
+      lib = { inherit publicIps presets policy; };
+
+      # Use `prev` so the overlay does not recurse through pkgs.openshell.
+      overlays.default = _: prev: {
+        openshell-nix =
+          let
+            o = openshellFor prev;
+          in
+          {
+            inherit (o)
+              cli
+              gateway
+              driverPodman
+              driverDocker
+              supervisor
+              sandbox
+              drivers
+              sandboxImage
+              supervisorImage
+              ;
+          };
+      };
+
+      packages = forAllSystems (system: packagesFor (pkgsFor system));
+
+      homeManagerModules.default = import ./modules/home-manager.nix {
+        inherit
+          openshellFor
+          agentFor
+          agentImageFor
+          policy
+          ;
+      };
+
+      nixosModules.default = ./modules/nixos.nix;
+
+      devShells = forAllSystems (
+        system:
+        let
+          pkgs = pkgsFor system;
+        in
+        {
+          default = pkgs.mkShell {
+            packages = [
+              (openshellFor pkgs).cli
+              pkgs.statix
+              pkgs.deadnix
+              pkgs.nixfmt
+              pkgs.nix-unit
+            ];
+          };
+        }
+      );
+
+      formatter = forAllSystems (system: (pkgsFor system).nixfmt-tree);
+
+      checks = forAllSystems (
+        system:
+        let
+          pkgs = pkgsFor system;
+          o = openshellFor pkgs;
+          p = packagesFor pkgs;
+        in
+        {
+          policy-lint = import ./checks/policy-lint.nix {
+            inherit pkgs policy;
+            openshell = o;
+          };
+          public-ips =
+            pkgs.runCommand "openshell-nix-public-ips"
+              {
+                nativeBuildInputs = [ pkgs.python3 ];
+                ipsJSON = builtins.toJSON publicIps;
+                passAsFile = [ "ipsJSON" ];
+              }
+              ''
+                python3 ${./checks/public-ips.py} "$ipsJSONPath" > "$out"
+              '';
+          home-manager-eval = import ./checks/home-manager-eval.nix {
+            inherit pkgs;
+            module = self.homeManagerModules.default;
+          };
+
+          # Nix linters run against the whole flake source; both fail on findings.
+          statix =
+            pkgs.runCommand "openshell-nix-statix"
+              {
+                nativeBuildInputs = [ pkgs.statix ];
+              }
+              ''
+                cd ${self}
+                statix check .
+                touch "$out"
+              '';
+          deadnix =
+            pkgs.runCommand "openshell-nix-deadnix"
+              {
+                nativeBuildInputs = [ pkgs.deadnix ];
+              }
+              ''
+                cd ${self}
+                deadnix --fail .
+                touch "$out"
+              '';
+          formatting =
+            pkgs.runCommand "openshell-nix-formatting"
+              {
+                nativeBuildInputs = [ pkgs.nixfmt ];
+              }
+              ''
+                cd ${self}
+                nixfmt --check $(find . -name '*.nix' -type f -not -path './result*' | sort)
+                touch "$out"
+              '';
+          unit =
+            pkgs.runCommand "openshell-nix-unit"
+              {
+                nativeBuildInputs = [ pkgs.nix-unit ];
+              }
+              ''
+                export HOME="$(realpath .)"
+                nix-unit --quiet --eval-store "$HOME" \
+                  --arg nixpkgs "${nixpkgs}" --arg src "${self}" \
+                  ${./checks/unit.nix}
+                touch "$out"
+              '';
+
+          # Package builds (the Rust -p builds share one vendored cargoHash).
+          cli = p.openshell;
+          gateway = p.openshell-gateway;
+          supervisor = p.openshell-supervisor;
+          sandbox = p.openshell-sandbox;
+          drivers = p.openshell-drivers;
+          inherit (p) sandbox-image;
+          inherit (p) supervisor-image;
+        }
+      );
+
+      # CI matrix: every check on x86_64, only the two image builds on aarch64
+      # (the other checks are architecture-independent).
+      ciChecks = {
+        x86_64-linux = self.checks.x86_64-linux;
+        aarch64-linux = {
+          inherit (self.checks.aarch64-linux) sandbox-image supervisor-image;
+        };
+      };
+    };
+}
