@@ -441,6 +441,7 @@ let
               exit 1
             fi
             set -a
+            # shellcheck disable=SC1091  # sops file exists at activation, not build time
             . "${secretFile}"
             set +a
           ''}
