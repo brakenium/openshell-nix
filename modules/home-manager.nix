@@ -242,14 +242,14 @@ let
       disable_tls = ${lib.boolToString cfg.gateway.disableTls}
       driver_dir = "${openshell.drivers}/bin"
 
-      [gateway.auth]
+      [openshell.gateway.auth]
       allow_unauthenticated_users = ${lib.boolToString cfg.gateway.allowUnauthenticatedUsers}
 
       [openshell.drivers.${cfg.gateway.computeDriver}]
       default_image = "${cfg.gateway.defaultImage}"
       sandbox_runtime_image = "openshell/sandbox:${openshell.version}"
       supervisor_image = "openshell/supervisor:${openshell.version}"
-      image_pull_policy = "if-not-present"
+      image_pull_policy = "if_not_present"
       allow_driver_config = ${lib.boolToString (cfg.mounts != [ ])}
       enable_bind_mounts = ${lib.boolToString (cfg.mounts != [ ])}
       policy_dns_ipv6_egress = "${cfg.gateway.ipv6DnsEgress}"
@@ -261,6 +261,8 @@ let
 
       ${cfg.gateway.extraConfig}
     '';
+
+  gatewayConfigFile = pkgs.writeText "openshell-gateway.toml" gatewayToml;
 
   gatewayEnv =
     lib.concatStringsSep "\n" (lib.mapAttrsToList (k: v: "${k}=${v}") cfg.gateway.environment) + "\n";
@@ -673,7 +675,12 @@ in
       Service = {
         Type = "simple";
         StateDirectory = "openshell/gateway";
-        Environment = [ "OPENSHELL_LOCAL_TLS_DIR=%h/.local/state/openshell/tls" ];
+        # Upstream preflight rejects a symlinked base config; home-manager's
+        # xdg.configFile is always a symlink, so point the service at the store file.
+        Environment = [
+          "OPENSHELL_LOCAL_TLS_DIR=%h/.local/state/openshell/tls"
+          "OPENSHELL_GATEWAY_CONFIG=${gatewayConfigFile}"
+        ];
         EnvironmentFile = "-%E/openshell/gateway.env";
         # A plaintext gateway (disableTls) never loads the local TLS dir.
         ExecStartPre = [

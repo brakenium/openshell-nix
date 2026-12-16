@@ -76,7 +76,16 @@ let
       map toString (configFor settings).systemd.user.services.openshell-gateway.Service.ExecStartPre
     );
 
+  gatewayEnvFor =
+    settings:
+    (configFor settings).systemd.user.services.openshell-gateway.Service.Environment;
+
   checks = {
+    gatewayAuthNested = lib.hasInfix "[openshell.gateway.auth]" defaultToml;
+    canonicalImagePullPolicy = lib.hasInfix ''image_pull_policy = "if_not_present"'' defaultToml;
+    gatewayUsesRegularConfig = lib.any (
+      e: lib.hasPrefix "OPENSHELL_GATEWAY_CONFIG=" e
+    ) (gatewayEnvFor { });
     ipv6DisabledByDefault = lib.hasInfix ''policy_dns_ipv6_egress = "disabled"'' defaultToml;
     ipv6CidrRejected = !(succeeds { policy.extraAllowedRanges = [ "2001:db8::/32" ]; });
     ipv6EscapeHatch = succeeds {
