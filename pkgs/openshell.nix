@@ -71,37 +71,14 @@ let
       };
     };
 
-  # Fallback CLI expression, modelled on nixpkgs' pkgs/by-name/op/openshell.
+  # pax-developer: nixpkgs' buildRustPackage vendors with the pre-override
+  # cargoHash, so overriding pkgs.openshell cannot build a different version.
+  # Build the CLI here too; drop this when nixpkgs ships this version.
   cliLocal = mkCrate {
     crate = "openshell-cli";
     pname = "openshell";
   };
-
-  cli =
-    if pkgs ? openshell then
-      pkgs.openshell.overrideAttrs (old: {
-        inherit
-          version
-          src
-          cargoHash
-          preBuild
-          ;
-        __intentionallyOverridingVersion = true;
-        postPatch = postPatch + ''
-          substituteInPlace Cargo.toml \
-            --replace-fail 'members = ["crates/*", "tests/policy-conformance"]' \
-                           'members = ["crates/openshell-cli"]'
-        '';
-        nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.cmakeMinimal ];
-        buildInputs = old.buildInputs ++ [ pkgs.sqlite.dev ];
-        doCheck = false; # upstream ssh tests need /usr/bin/ssh in the build sandbox
-        meta = old.meta // {
-          changelog = "https://github.com/ai-openshell/openshell/releases/tag/v${version}";
-          homepage = "https://github.com/ai-openshell/openshell";
-        };
-      })
-    else
-      cliLocal;
+  cli = cliLocal;
 
   gateway = mkCrate { crate = "openshell-gateway"; };
   driverPodman = mkCrate { crate = "openshell-driver-podman"; };
