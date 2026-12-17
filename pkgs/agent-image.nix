@@ -81,7 +81,25 @@ let
     text = ''
       cli="${openshell.cli}/bin/openshell"
       project="''${OPENSHELL_NIX_PROJECT:-$PWD}"
-      name="openshell-${agent.name}-$(basename "$project" | tr -c '[:alnum:]-' '-' | tr '[:upper:]' '[:lower:]')-$$"
+      # Sandbox names are capped at 19 chars (19+2+19+2+19 fits the 63-char
+      # composite service hostname) and must be DNS-1123 labels.
+      prefix="${lib.substring 0 3 agent.name}-"
+      slug="$(basename "$project" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9-' '-' | tr -s '-')"
+      slug="''${slug#-}"
+      slug="''${slug%-}"
+      pid="$$"
+      room=$(( 19 - ''${#prefix} - 1 - ''${#pid} ))
+      if (( room > 0 )); then
+        slug="''${slug:0:room}"
+        slug="''${slug%-}"
+      else
+        slug=""
+      fi
+      if [[ -n "$slug" ]]; then
+        name="''${prefix}''${slug}-''${pid}"
+      else
+        name="''${prefix}''${pid}"
+      fi
       configDir="$HOME/${agent.configDir}"
 
       createArgs=(
