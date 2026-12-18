@@ -88,6 +88,7 @@
           agentFor
           agentImageFor
           policy
+          pkgsFor
           ;
       };
 

@@ -8,6 +8,8 @@
 # `binaries` are real /nix/store paths: buildLayeredImage's `contents` copies
 # the package closures into the image at exactly these paths, so the policy's
 # binaries[] and the provider profile's binaries[] can name them verbatim.
+# `bin/opencode` is a launcher that execs the hidden `.opencode-wrapped` ELF;
+# OpenShell matches /proc/<pid>/exe, so both paths must be allowed.
 rec {
   name = "opencode";
 
@@ -27,6 +29,7 @@ rec {
   bin = "${package}/bin/opencode";
   binaries = [
     bin
+    "${package}/bin/.opencode-wrapped"
     "${pkgs.git}/bin/git"
     "${pkgs.gh}/bin/gh"
     "${pkgs.rtk}/bin/rtk"

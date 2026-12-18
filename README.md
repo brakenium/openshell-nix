@@ -65,7 +65,9 @@ to `/sandbox/<basename>`, runs opencode there, and downloads that directory back
 on exit. It also uploads a dereferenced copy of `~/.config/opencode` to
 `/sandbox/.config/opencode`, so `programs.opencode.settings` (HM's normal
 options) is the place for opencode config; this flake adds no settings options of
-its own. `OPENSHELL_NIX_PROJECT` overrides the project path,
+its own; the module seeds `opencode-go/deepseek-v4.1-flash` as the default
+model (overridable via `programs.opencode.settings.model`).
+`OPENSHELL_NIX_PROJECT` overrides the project path,
 `OPENSHELL_NIX_KEEP=1` keeps the sandbox for debugging.
 
 Telemetry is off by default (`OPENSHELL_TELEMETRY_ENABLED=false`); the gateway
@@ -279,9 +281,14 @@ the gateway skips cert generation.
   a rootless network namespace. Docker is the workaround (on NixOS also set
   `services.openshell-nix.driver = "docker"`); set
   `programs.opencode.openshell.gateway.computeDriver = "docker"` on any distro.
-- Provider paths `/inference/**` and `/zen/go/**` come from static strings in
-  opencode 2.5.0, not a live sandbox trace. Override with
-  `policy.providers.opencode-go.paths` once verified, and narrow them then.
+- Provider paths `/inference/go/**` and `/zen/go/**` come from opencode 2.5.1's
+  documented Go endpoints, not a live sandbox trace. Override with
+  `policy.providers.opencode-go.paths` once verified, and narrow them then. The
+  agent image uses this flake's own unstable nixpkgs input for `opencode`
+  (2.5.1), since the host Home Manager channel may ship an older build.
+- Nonfatal: opencode's websocket upgrade on `opencode.ai:443` is denied (REST
+  endpoints reject `Upgrade`) and it falls back to HTTP; the rtk plugin hook is
+  absent in opencode 2.5.1.
 - `openshell profile lint` is a gateway RPC, so it needs a live gateway; it is
   not part of the offline checks.
 - `tokenExchange`/refresh was not exercised against a live gateway.

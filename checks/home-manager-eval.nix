@@ -19,6 +19,10 @@ let
         type = lib.types.listOf lib.types.package;
         default = [ ];
       };
+      programs.opencode.settings = lib.mkOption {
+        type = lib.types.attrsOf lib.types.anything;
+        default = { };
+      };
     };
   };
   evalWith =
@@ -96,6 +100,8 @@ let
       !(lib.hasInfix "generate-certs" (gatewayPreFor {
         gateway.disableTls = true;
       }));
+    seededGoModel =
+      (configFor { }).programs.opencode.settings.model == "opencode-go/deepseek-v4.1-flash";
   };
 
   result = builtins.toJSON {

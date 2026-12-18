@@ -3,6 +3,7 @@
   agentFor,
   agentImageFor,
   policy,
+  pkgsFor,
 }:
 {
   config,
@@ -13,10 +14,13 @@
 let
   cfg = config.programs.opencode.openshell;
   openshell = openshellFor pkgs;
+  # The agent image uses this flake's own nixpkgs input for opencode, so it
+  # matches the upstream OpenShell integrations regardless of the host channel.
+  agentPkgs = pkgs.extend (_: _: { inherit (pkgsFor pkgs.system) opencode; });
   agentExtras = {
     inherit (cfg.agent) extraPackages extraBinaries;
   };
-  agent = agentFor pkgs agentExtras;
+  agent = agentFor agentPkgs agentExtras;
 
   str = lib.types.str;
   bool = lib.types.bool;
@@ -177,7 +181,9 @@ let
 
   # providerName = null: the launcher omits --provider, so a disabled provider
   # is absent end to end (no profile, no provider create, no attach).
-  agentImage = agentImageFor pkgs policySettings (if provider.enable then "opencode-go" else null) agentExtras;
+  agentImage = agentImageFor agentPkgs policySettings (
+    if provider.enable then "opencode-go" else null
+  ) agentExtras;
   allowedIps = policy.allowedIpsFor { inherit (policySettings) extraAllowedRanges localServices; };
 
   # Bare CLI name gets the nixpkgs binary; an absolute path uses the host's
@@ -721,6 +727,10 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    # Upstream OpenCode-in-OpenShell pattern: seed a Go model so a slow
+    # provider-config fetch cannot fall back to a free (policy-denied) model.
+    programs.opencode.settings.model = lib.mkDefault "opencode-go/deepseek-v4.1-flash";
+
     home.packages = [
       cfg.cliPackage
       agentImage.launcher
