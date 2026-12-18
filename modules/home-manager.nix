@@ -476,9 +476,20 @@ let
       fi
 
       ${lib.optionalString provider.enable ''
+        # Reconcile the imported profile when this flake's generated one changes:
+        # profile update needs the live resource_version, so export it and
+        # overwrite only the generated fields.
+        profileHash="$(sha256sum "${profileFile}" | cut -d' ' -f1)"
         if [[ ! -e "$stateDir/profile-imported" ]]; then
           openshell profile import -f "${profileFile}"
-          touch "$stateDir/profile-imported"
+          echo "$profileHash" > "$stateDir/profile-imported"
+        elif [[ "$(cat "$stateDir/profile-imported")" != "$profileHash" ]]; then
+          updated="$stateDir/profile-update.json"
+          openshell profile export opencode-go -o json |
+            jq --slurpfile generated "${profileFile}" '. * $generated[0]' > "$updated"
+          openshell profile update opencode-go -f "$updated"
+          rm -f "$updated"
+          echo "$profileHash" > "$stateDir/profile-imported"
         fi
         if [[ ! -e "$stateDir/provider-created" ]]; then
           ${lib.optionalString (secretFile != null) ''

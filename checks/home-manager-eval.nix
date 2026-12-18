@@ -156,6 +156,10 @@ pkgs.runCommand "openshell-nix-hm-eval"
     grep -q -- 'sandbox upload "$name" "$stage/opencode" /sandbox/.config' "$launcher/bin/opencode-openshell"
     grep -q -- 'OPENCODE_DISABLE_MODELS_FETCH=1' "$launcher/bin/opencode-openshell"
 
+    # A changed generated profile is reconciled against the live gateway one.
+    grep -q -- 'profile update' "$setup/bin/openshell-nix-setup"
+    grep -q -- 'sha256sum' "$setup/bin/openshell-nix-setup"
+
     # Consumer-supplied packages/binaries flow into the image tag, sandbox
     # policy, and generated provider profile (generic extension point).
     extraPolicy="$(grep -o '/nix/store/[a-z0-9]*-openshell-opencode-policy.yaml' "$extraLauncher/bin/opencode-openshell" | head -1)"

@@ -28,7 +28,8 @@ Licensed GPL-3.0 (see [LICENSE](LICENSE)).
 - Home Manager module (all Nix-store-managed parts): copies the upstream user
   systemd unit with preflight and cert generation, writes `gateway.toml`/
   `gateway.env`, loads images with the configured container CLI on activation,
-  registers the local gateway, imports the provider profile once, and creates the
+  registers the local gateway, imports the provider profile and reconciles it
+  when the generated one changes, and creates the
   provider once with the credential fed from an env file (secrets go to the
   gateway's encrypted store, never the Nix store). CLI + launcher and a
   read-only `openshell-nix-preflight` go on `PATH`; the policy YAML is baked
@@ -180,11 +181,25 @@ zones; a consumer zone with the same name overrides one.
 The `opencode-go` provider profile (id `opencode-go`, bearer `OPENCODE_API_KEY`,
 endpoints on `opencode.ai:443` for `/inference/go/**`, `/zen/go/**`, and a
 read-only `/console/api/v2/config` used by opencode's Go integration) is
-imported once via `openshell profile import -f`
-and the provider created once via `openshell provider create --credential
+imported via `openshell profile import -f` and updated via `openshell profile
+update` whenever the generated profile changes (a hash marker in
+`$XDG_STATE_HOME/openshell-nix` triggers reconciliation; the update preserves
+the gateway's `resource_version` by exporting the live profile first). Every
+endpoint carries `allow_encoded_slash = true`: overlapping endpoints must agree
+on that metadata, and npm scoped-package paths use `%2F`. The
+provider is created once via `openshell provider create --credential
 OPENCODE_API_KEY` (key-only form reads the value from the environment, so the
 secret never appears in argv). Inside the sandbox opencode sees the credential as
 a provider placeholder env var — `auth.json` is deliberately not in the image.
+
+The credential is static: the gateway stores the key and never mints or refreshes
+it. After rotating the key in the Console, update the SOPS file, re-apply Home
+Manager, then refresh the provider and launch a new sandbox:
+
+```sh
+set -a; . <credentialEnvFile>; set +a
+openshell provider update opencode-go --credential OPENCODE_API_KEY
+```
 
 `policy.providers.opencode-go.enable = false` drops all of it: no policy
 endpoints, no profile import, no provider create and no `--provider` on the
@@ -262,7 +277,8 @@ the gateway skips cert generation.
   succeeds, and the docker TOML carries `enable_bind_mounts` + the IPv6 setting
   with no podman-only keys. It also builds the real launcher and setup script
   and checks `--detach`, the plaintext vs TLS scheme, the provider gating, the
-  launcher's workdir/config staging, the generic agent extension points.
+  launcher's workdir/config staging, the generic agent extension points, and
+  profile reconciliation.
 - Package builds — CLI, gateway, supervisor, sandbox, drivers, both images.
 
 ## Known ceilings
