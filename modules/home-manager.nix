@@ -754,7 +754,6 @@ in
     systemd.user.services.openshell-gateway = {
       Unit = {
         Description = "OpenShell Gateway";
-        After = [ "default.target" ];
       };
       Service = {
         Type = "simple";

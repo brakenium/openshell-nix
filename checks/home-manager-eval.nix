@@ -102,6 +102,15 @@ let
       }));
     seededGoModel =
       (configFor { }).programs.opencode.settings.model == "opencode-go/deepseek-v4.1-flash";
+    # Gateway wanted by default.target plus After=default.target on the gateway
+    # created a boot ordering cycle with the setup unit (After=gateway).
+    gatewayNoAfterDefault =
+      !(lib.elem "default.target" (
+        (configFor { }).systemd.user.services.openshell-gateway.Unit.After or [ ]
+      ));
+    setupWantedByDefault =
+      lib.elem "default.target"
+        (configFor { }).systemd.user.services.openshell-nix-setup.Install.WantedBy;
   };
 
   result = builtins.toJSON {
