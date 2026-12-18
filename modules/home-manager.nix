@@ -120,6 +120,24 @@ let
     };
   };
 
+  # Built-in read-only allowances for opencode's model catalog and plugin
+  # install (%2F scoped-package paths). Consumers add or override zones via
+  # `policy.zones`; internal merging keeps these when consumer zones are set.
+  defaultZones = {
+    "models-opencode" = {
+      host = "models.opencode.ai";
+      port = 443;
+      default = "allow";
+      exceptions = { };
+    };
+    "npm-registry" = {
+      host = "registry.npmjs.org";
+      port = 443;
+      default = "allow";
+      exceptions = { };
+    };
+  };
+
   # HM submodule values are plain attrsets, but `null` defaults must be
   # dropped so lib/policy.nix's `or` fallbacks still apply.
   cleanZones = lib.mapAttrs (_: z: {
@@ -136,7 +154,7 @@ let
           ;
       }
     ) z.exceptions;
-  }) cfg.policy.zones;
+  }) (defaultZones // cfg.policy.zones);
 
   provider = cfg.policy.providers.opencode-go;
 
@@ -215,15 +233,32 @@ let
       )
     ];
     discovery.credentials = [ "api_key" ];
-    endpoints = map (path: {
-      host = provider.endpoint.host;
-      port = provider.endpoint.port;
-      inherit path;
-      protocol = "rest";
-      access = "read-write";
-      enforcement = cfg.policy.mode;
-      allowed_ips = allowedIps;
-    }) provider.paths;
+    endpoints =
+      map (path: {
+        host = provider.endpoint.host;
+        port = provider.endpoint.port;
+        inherit path;
+        protocol = "rest";
+        access = "read-write";
+        enforcement = cfg.policy.mode;
+        allowed_ips = allowedIps;
+        allow_encoded_slash = true;
+      }) provider.paths
+      ++ [
+        # OpenCode 2.5.1's Go integration fetches provider config with the
+        # same bearer credential; without this endpoint credential-binding
+        # denies it as credential_endpoint_mismatch.
+        {
+          host = provider.endpoint.host;
+          port = provider.endpoint.port;
+          path = "/console/api/v2/config";
+          protocol = "rest";
+          access = "read-only";
+          enforcement = cfg.policy.mode;
+          allowed_ips = allowedIps;
+          allow_encoded_slash = true;
+        }
+      ];
     inherit (provider) binaries;
   };
   profileFile = pkgs.writeText "openshell-opencode-go.json" (builtins.toJSON profile);
@@ -588,7 +623,12 @@ in
       zones = lib.mkOption {
         type = lib.types.attrsOf zoneType;
         default = { };
-        description = "Deny-by-default DNS zones with explicit exceptions.";
+        description = ''
+          DNS zones merged over the built-in read-only opencode/npm zones.
+          Zones are deny-by-default with exceptions unless a zone sets
+          default = "allow"; a path-specific exception can permit POST for an
+          HTTP MCP endpoint.
+        '';
       };
       localServices = lib.mkOption {
         type = lib.types.attrsOf serviceType;

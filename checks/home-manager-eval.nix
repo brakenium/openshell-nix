@@ -31,10 +31,6 @@ let
         {
           programs.opencode.openshell = {
             enable = true;
-            policy.zones.example = {
-              host = "**.example.com";
-              exceptions.www = { };
-            };
             policy.localServices.foo = {
               host = "foo.internal";
               port = 8080;

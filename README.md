@@ -19,8 +19,11 @@ Licensed GPL-3.0 (see [LICENSE](LICENSE)).
   agent image on top of `nvcr.io/nvidia/base/ubuntu:24.04` containing opencode,
   git, gh, rtk, CA certs, and their real `/nix/store/...` binary paths;
   consumers can add their own packages and binaries through HM options.
-- Generates an OpenShell sandbox policy (deny-by-default DNS zones, one shared
-  `allowed_ips` list, `enforce` on every inspected endpoint) and lints every
+- Generates an OpenShell sandbox policy (deny-by-default DNS zones with
+  built-in read-only allowances for `models.opencode.ai` and
+  `registry.npmjs.org`, one
+  shared `allowed_ips` list, `allow_encoded_slash` on every endpoint for npm
+  scoped packages, `enforce` on every inspected endpoint) and lints every
   generated policy with the offline `openshell policy lint` in flake checks.
 - Home Manager module (all Nix-store-managed parts): copies the upstream user
   systemd unit with preflight and cert generation, writes `gateway.toml`/
@@ -173,7 +176,9 @@ zones; a consumer zone with the same name overrides one.
 ## Provider setup
 
 The `opencode-go` provider profile (id `opencode-go`, bearer `OPENCODE_API_KEY`,
-endpoints on `opencode.ai:443`) is imported once via `openshell profile import -f`
+endpoints on `opencode.ai:443` for `/inference/go/**`, `/zen/go/**`, and a
+read-only `/console/api/v2/config` used by opencode's Go integration) is
+imported once via `openshell profile import -f`
 and the provider created once via `openshell provider create --credential
 OPENCODE_API_KEY` (key-only form reads the value from the environment, so the
 secret never appears in argv). Inside the sandbox opencode sees the credential as

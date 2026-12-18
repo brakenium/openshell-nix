@@ -64,18 +64,16 @@ rec {
     ];
   };
 
-  # Paths taken from static strings in opencode 2.5.0
-  # (https://opencode.ai/inference/<vendor>/v1 for inference,
-  #  https://opencode.ai/zen/go/v1/usage for usage limits). The old
-  # /inference/go/** variant does not occur in that build, so it is dropped.
-  # Ceiling: this is not a live sandbox trace; narrow to exact paths once
-  # provider traffic is observed in a sandbox, or override `paths` in
-  # `providers.opencode-go`.
+  # Paths used by opencode 2.5.1's Go models (upstream docs and community
+  # integrations): https://opencode.ai/inference/go/<api>/v1 for inference and
+  # https://opencode.ai/zen/go/v1/usage for usage limits. Statically derived;
+  # narrow to exact paths once a live sandbox trace exists, or override `paths`
+  # in `providers.opencode-go`.
   opencodeInference = {
     protocol = "rest";
     access = "read-write";
     paths = [
-      "/inference/**"
+      "/inference/go/**"
       "/zen/go/**"
     ];
   };

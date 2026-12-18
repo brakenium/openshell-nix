@@ -62,9 +62,13 @@ rec {
       allowedIps = allowedIpsFor { inherit extraAllowedRanges localServices; };
 
       binaries' = map (p: { path = p; }) binaries;
+      # allow_encoded_slash is set on every endpoint because overlapping
+      # endpoints must agree on this metadata (ambiguity lint). npm scoped
+      # packages need %2F accepted.
       ep =
         attrs:
         {
+          allow_encoded_slash = true;
           allowed_ips = allowedIps;
           enforcement = mode;
         }
