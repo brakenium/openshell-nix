@@ -71,9 +71,9 @@ let
       };
     };
 
-  # pax-developer: nixpkgs' buildRustPackage vendors with the pre-override
-  # cargoHash, so overriding pkgs.openshell cannot build a different version.
-  # Build the CLI here too; drop this when nixpkgs ships this version.
+  # nixpkgs' buildRustPackage vendors with the pre-override cargoHash, so
+  # overriding pkgs.openshell cannot build a different version. Build the CLI
+  # here too; drop this when nixpkgs ships this version.
   cliLocal = mkCrate {
     crate = "openshell-cli";
     pname = "openshell";

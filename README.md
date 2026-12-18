@@ -149,14 +149,6 @@ private/reserved ranges, plus any `extraAllowedRanges` / `localServices` ranges.
 Loopback, link-local, unspecified and cloud-metadata addresses are always blocked
 by OpenShell regardless of `allowed_ips`.
 
-`programs.opencode.openshell.mounts` is an opt-in list of `{source, target,
-readOnly=true}` host bind mounts. **It bypasses upload/download isolation** and
-enables `allow_driver_config` and the driver's `enable_bind_mounts`; leaving it
-empty keeps the sandbox fully isolated.
-
-Defaults are opinionated but every one is a normal HM option and overridable;
-`gateway.extraConfig` appends raw TOML to `gateway.toml`.
-
 ## Extending the agent
 
 `programs.opencode.openshell.agent.*`:
@@ -175,6 +167,14 @@ The launcher uploads the host's opencode config, so MCP server definitions in
 `programs.opencode.settings` come along automatically. Built-in read-only zones
 for `models.opencode.ai` and `registry.npmjs.org` are merged with consumer
 zones; a consumer zone with the same name overrides one.
+
+`programs.opencode.openshell.mounts` is an opt-in list of `{source, target,
+readOnly=true}` host bind mounts. **It bypasses upload/download isolation** and
+enables `allow_driver_config` and the driver's `enable_bind_mounts`; leaving it
+empty keeps the sandbox fully isolated.
+
+Defaults are opinionated but every one is a normal HM option and overridable;
+`gateway.extraConfig` appends raw TOML to `gateway.toml`.
 
 ## Provider setup
 
