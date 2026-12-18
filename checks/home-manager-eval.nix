@@ -117,6 +117,13 @@ pkgs.runCommand "openshell-nix-hm-eval"
     setup = setupFor { };
     plaintextSetup = setupFor { gateway.disableTls = true; };
     noProviderSetup = setupFor { policy.providers.opencode-go.enable = false; };
+    extraLauncher = launcherFor {
+      agent.extraPackages = [ pkgs.curl ];
+      agent.extraBinaries = [ "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-extra-mcp/bin/extra-mcp" ];
+    };
+    extraSetup = setupFor {
+      agent.extraBinaries = [ "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-extra-mcp/bin/extra-mcp" ];
+    };
     resultFile = pkgs.writeText "openshell-nix-hm-eval.json" result;
   }
   ''
@@ -146,6 +153,14 @@ pkgs.runCommand "openshell-nix-hm-eval"
     grep -q -- 'cp -rL' "$launcher/bin/opencode-openshell"
     grep -q -- 'sandbox upload "$name" "$stage/opencode" /sandbox/.config' "$launcher/bin/opencode-openshell"
     grep -q -- 'OPENCODE_DISABLE_MODELS_FETCH=1' "$launcher/bin/opencode-openshell"
+
+    # Consumer-supplied packages/binaries flow into the image tag, sandbox
+    # policy, and generated provider profile (generic extension point).
+    extraPolicy="$(grep -o '/nix/store/[a-z0-9]*-openshell-opencode-policy.yaml' "$extraLauncher/bin/opencode-openshell" | head -1)"
+    grep -q -- 'extra-mcp/bin/extra-mcp' "$extraPolicy"
+    extraProfile="$(grep -o '/nix/store/[a-z0-9]*-openshell-opencode-go.json' "$extraSetup/bin/openshell-nix-setup" | head -1)"
+    grep -q -- 'extra-mcp/bin/extra-mcp' "$extraProfile"
+    test "$(grep -o -- '--from "[^"]*"' "$launcher/bin/opencode-openshell")" != "$(grep -o -- '--from "[^"]*"' "$extraLauncher/bin/opencode-openshell")"
 
     cp "$resultFile" "$out"
   ''

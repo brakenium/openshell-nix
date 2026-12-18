@@ -17,7 +17,8 @@ Licensed GPL-3.0 (see [LICENSE](LICENSE)).
   prebuilt NVIDIA release binaries are ever used.
 - Builds the sandbox and supervisor runtime images with `dockerTools`, and an
   agent image on top of `nvcr.io/nvidia/base/ubuntu:24.04` containing opencode,
-  git, gh, rtk, CA certs, and their real `/nix/store/...` binary paths.
+  git, gh, rtk, CA certs, and their real `/nix/store/...` binary paths;
+  consumers can add their own packages and binaries through HM options.
 - Generates an OpenShell sandbox policy (deny-by-default DNS zones, one shared
   `allowed_ips` list, `enforce` on every inspected endpoint) and lints every
   generated policy with the offline `openshell policy lint` in flake checks.
@@ -150,6 +151,25 @@ empty keeps the sandbox fully isolated.
 Defaults are opinionated but every one is a normal HM option and overridable;
 `gateway.extraConfig` appends raw TOML to `gateway.toml`.
 
+## Extending the agent
+
+`programs.opencode.openshell.agent.*`:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `extraPackages` | `[]` | Packages copied into the agent image (and onto PATH). Use for stdio MCP servers and other tools the sandbox needs. |
+| `extraBinaries` | `[]` | Absolute in-image executable paths added to the sandbox and provider policies. OpenShell matches `/proc/<pid>/exe`, so name the real binary, not a wrapper. |
+
+An HTTP MCP at `https://mcp.example.com/mcp` needs a zone with
+`default = "allow"` and
+`exceptions.mcp = { path = "/mcp"; access = "read-write"; }` (POST-capable and
+path-specific, so it wins L7 config selection). A host resolving to a private
+IP needs its range in `policy.extraAllowedRanges` or `policy.localServices`.
+The launcher uploads the host's opencode config, so MCP server definitions in
+`programs.opencode.settings` come along automatically. Built-in read-only zones
+for `models.opencode.ai` and `registry.npmjs.org` are merged with consumer
+zones; a consumer zone with the same name overrides one.
+
 ## Provider setup
 
 The `opencode-go` provider profile (id `opencode-go`, bearer `OPENCODE_API_KEY`,
@@ -235,7 +255,7 @@ the gateway skips cert generation.
   succeeds, and the docker TOML carries `enable_bind_mounts` + the IPv6 setting
   with no podman-only keys. It also builds the real launcher and setup script
   and checks `--detach`, the plaintext vs TLS scheme, the provider gating, the
-  launcher's workdir/config staging.
+  launcher's workdir/config staging, the generic agent extension points.
 - Package builds — CLI, gateway, supervisor, sandbox, drivers, both images.
 
 ## Known ceilings

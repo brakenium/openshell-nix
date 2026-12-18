@@ -13,7 +13,10 @@
 let
   cfg = config.programs.opencode.openshell;
   openshell = openshellFor pkgs;
-  agent = agentFor pkgs;
+  agentExtras = {
+    inherit (cfg.agent) extraPackages extraBinaries;
+  };
+  agent = agentFor pkgs agentExtras;
 
   str = lib.types.str;
   bool = lib.types.bool;
@@ -156,7 +159,7 @@ let
 
   # providerName = null: the launcher omits --provider, so a disabled provider
   # is absent end to end (no profile, no provider create, no attach).
-  agentImage = agentImageFor pkgs policySettings (if provider.enable then "opencode-go" else null);
+  agentImage = agentImageFor pkgs policySettings (if provider.enable then "opencode-go" else null) agentExtras;
   allowedIps = policy.allowedIpsFor { inherit (policySettings) extraAllowedRanges localServices; };
 
   # Bare CLI name gets the nixpkgs binary; an absolute path uses the host's
@@ -469,6 +472,26 @@ in
       type = lib.types.package;
       default = openshell.gateway;
       description = "OpenShell gateway built from source.";
+    };
+
+    agent = {
+      extraPackages = lib.mkOption {
+        type = lib.types.listOf lib.types.package;
+        default = [ ];
+        description = ''
+          Extra packages copied into the agent image (and onto PATH). Use this
+          for stdio MCP servers and other tools the sandbox needs.
+        '';
+      };
+      extraBinaries = lib.mkOption {
+        type = lib.types.listOf str;
+        default = [ ];
+        description = ''
+          Absolute in-image executable paths to add to the sandbox and provider
+          policies. OpenShell matches /proc/<pid>/exe, so name the real binary
+          (not a wrapper) of each extra package.
+        '';
+      };
     };
 
     gateway = {

@@ -21,9 +21,9 @@
       };
 
       openshellFor = pkgs: import ./pkgs/openshell.nix { inherit pkgs; };
-      agentFor = pkgs: import ./agents/opencode.nix { inherit pkgs; };
+      agentFor = pkgs: extras: import ./agents/opencode.nix ({ inherit pkgs; } // extras);
       agentImageFor =
-        pkgs: settings: providerName:
+        pkgs: settings: providerName: extras:
         import ./pkgs/agent-image.nix {
           inherit
             pkgs
@@ -32,14 +32,14 @@
             providerName
             ;
           openshell = openshellFor pkgs;
-          agent = agentFor pkgs;
+          agent = agentFor pkgs extras;
         };
 
       packagesFor =
         pkgs:
         let
           o = openshellFor pkgs;
-          a = agentImageFor pkgs { } "opencode-go";
+          a = agentImageFor pkgs { } "opencode-go" { };
         in
         {
           default = o.cli;

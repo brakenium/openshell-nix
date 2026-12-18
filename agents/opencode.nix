@@ -1,4 +1,8 @@
-{ pkgs }:
+{
+  pkgs,
+  extraPackages ? [ ],
+  extraBinaries ? [ ],
+}:
 
 # Generic agent interface consumed by pkgs/agent-image.nix and the HM module.
 # `binaries` are real /nix/store paths: buildLayeredImage's `contents` copies
@@ -12,7 +16,8 @@ rec {
     pkgs.git
     pkgs.gh
     pkgs.rtk
-  ];
+  ]
+  ++ extraPackages;
   baseTools = [
     pkgs.bash
     pkgs.coreutils
@@ -25,7 +30,8 @@ rec {
     "${pkgs.git}/bin/git"
     "${pkgs.gh}/bin/gh"
     "${pkgs.rtk}/bin/rtk"
-  ];
+  ]
+  ++ extraBinaries;
 
   # Location in the *host* home, uploaded into the sandbox by the launcher.
   # auth.json is deliberately absent from the image: OPENCODE_API_KEY arrives

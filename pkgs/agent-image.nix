@@ -14,7 +14,15 @@
 let
   inherit (pkgs) lib;
   imageName = "openshell/${agent.name}";
-  imageTag = openshell.version;
+  contents = [ agent.package ] ++ agent.tools ++ agent.baseTools;
+  # The tag must change with the image contents: the setup script only loads
+  # images whose tag is missing, and a stable tag would keep serving a stale
+  # agent image after a nixpkgs/package upgrade.
+  imageTag = "${openshell.version}-${
+    builtins.substring 0 12 (
+      builtins.hashString "sha256" (lib.concatStringsSep ":" (map builtins.toString contents))
+    )
+  }";
   imageRef = "${imageName}:${imageTag}";
 
   # two pinned hashes, one per arch, for the same multi-arch
@@ -38,7 +46,7 @@ let
     name = imageName;
     tag = imageTag;
     fromImage = base;
-    contents = [ agent.package ] ++ agent.tools ++ agent.baseTools;
+    inherit contents;
     config = {
       WorkingDir = "/sandbox";
       Entrypoint = [ agent.bin ];
