@@ -80,7 +80,9 @@ let
     ];
     text = ''
       cli="${openshell.cli}/bin/openshell"
-      project="''${OPENSHELL_NIX_PROJECT:-$PWD}"
+      # Canonical absolute path: upload/download both key off its basename.
+      project="$(cd "''${OPENSHELL_NIX_PROJECT:-$PWD}" && pwd -P)"
+      projectName="$(basename "$project")"
       # Sandbox names are capped at 19 chars (19+2+19+2+19 fits the 63-char
       # composite service hostname) and must be DNS-1123 labels.
       prefix="${lib.substring 0 3 agent.name}-"
@@ -109,6 +111,8 @@ let
         --detach
         ${lib.optionalString (providerName != null) ''--provider "${providerName}"''}
         --env XDG_CONFIG_HOME=/sandbox/.config
+        --env OPENCODE_DISABLE_AUTOUPDATE=1
+        --env OPENCODE_DISABLE_MODELS_FETCH=1
       )
       ${
         if mounts == [ ] then
@@ -123,12 +127,14 @@ let
 
       # Install cleanup before any upload: a failed upload must not leak the
       # sandbox. Always bring changes back, even when a later step fails.
+      stage="$(mktemp -d)"
       downloaded=0
       finish() {
+        rm -rf "$stage"
         if (( downloaded == 0 )); then
           downloaded=1
-          echo "Downloading /sandbox -> $project" >&2
-          if "$cli" sandbox download "$name" /sandbox "$project"; then
+          echo "Downloading /sandbox/$projectName -> $project" >&2
+          if "$cli" sandbox download "$name" "/sandbox/$projectName" "$project"; then
             if [[ -z "''${OPENSHELL_NIX_KEEP:-}" ]]; then
               "$cli" sandbox delete "$name" || true
             fi
@@ -141,12 +147,15 @@ let
 
       "$cli" sandbox upload "$name" "$project" /sandbox
       if [[ -d "$configDir" ]]; then
-        "$cli" sandbox upload "$name" "$configDir" /sandbox/.config/opencode
+        # upload always nests the source basename under DEST; stage a
+        # dereferenced copy because HM config symlinks point outside the image.
+        cp -rL "$configDir" "$stage/opencode"
+        "$cli" sandbox upload "$name" "$stage/opencode" /sandbox/.config
       fi
 
       cmd=( "${agent.bin}" )
       if (( $# > 0 )); then cmd+=( "${agent.subcommand}" "$@" ); fi
-      "$cli" sandbox exec "$name" -- "''${cmd[@]}"
+      "$cli" sandbox exec "$name" --workdir "/sandbox/$projectName" -- "''${cmd[@]}"
     '';
   };
 in

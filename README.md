@@ -56,11 +56,12 @@ Home Manager side (inside the user's HM config):
 Then run `home-manager switch` and `opencode-openshell` from a project directory.
 `systemd.user.startServices` defaults to `true`, so the two user units start on
 any systemd distro; `EnvironmentFile=-%E/openshell/gateway.env` matches
-upstream's own .deb unit (`%E` = `~/.config`). The launcher uploads the
-project to `/sandbox`, runs opencode in the sandbox, and downloads changes back
-on exit. It also uploads `~/.config/opencode`, so `programs.opencode.settings`
-(HM's normal options) is the place for opencode config; this flake adds no
-settings options of its own. `OPENSHELL_NIX_PROJECT` overrides the project path,
+upstream's own .deb unit (`%E` = `~/.config`). The launcher uploads the project
+to `/sandbox/<basename>`, runs opencode there, and downloads that directory back
+on exit. It also uploads a dereferenced copy of `~/.config/opencode` to
+`/sandbox/.config/opencode`, so `programs.opencode.settings` (HM's normal
+options) is the place for opencode config; this flake adds no settings options of
+its own. `OPENSHELL_NIX_PROJECT` overrides the project path,
 `OPENSHELL_NIX_KEEP=1` keeps the sandbox for debugging.
 
 Telemetry is off by default (`OPENSHELL_TELEMETRY_ENABLED=false`); the gateway
@@ -233,7 +234,8 @@ the gateway skips cert generation.
   TOML, an IPv6 CIDR in `allowed_ips` fails the build, the `auto` escape hatch
   succeeds, and the docker TOML carries `enable_bind_mounts` + the IPv6 setting
   with no podman-only keys. It also builds the real launcher and setup script
-  and checks `--detach`, the plaintext vs TLS scheme, and the provider gating.
+  and checks `--detach`, the plaintext vs TLS scheme, the provider gating, the
+  launcher's workdir/config staging.
 - Package builds — CLI, gateway, supervisor, sandbox, drivers, both images.
 
 ## Known ceilings

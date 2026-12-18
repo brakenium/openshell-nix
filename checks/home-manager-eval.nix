@@ -140,5 +140,12 @@ pkgs.runCommand "openshell-nix-hm-eval"
     ! grep -q 'profile import' "$noProviderSetup/bin/openshell-nix-setup"
     ! grep -q 'provider create' "$noProviderSetup/bin/openshell-nix-setup"
 
+    # Launcher runs in the uploaded project, dereferences HM config symlinks,
+    # and suppresses opencode's own model/plugin network probes.
+    grep -q -- '--workdir "/sandbox/$projectName"' "$launcher/bin/opencode-openshell"
+    grep -q -- 'cp -rL' "$launcher/bin/opencode-openshell"
+    grep -q -- 'sandbox upload "$name" "$stage/opencode" /sandbox/.config' "$launcher/bin/opencode-openshell"
+    grep -q -- 'OPENCODE_DISABLE_MODELS_FETCH=1' "$launcher/bin/opencode-openshell"
+
     cp "$resultFile" "$out"
   ''
