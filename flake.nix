@@ -195,6 +195,10 @@
           supervisor = p.openshell-supervisor;
           sandbox = p.openshell-sandbox;
           drivers = p.openshell-drivers;
+          inherit (p) agent-image;
+          # The nix-enabled image exercises the customization layer that sets
+          # up /nix (where the build-time chown used to fail).
+          nix-agent-image = (agentImageFor pkgs { } [ "opencode-go" ] { nix = true; }).image;
           inherit (p) sandbox-image;
           inherit (p) supervisor-image;
         }
