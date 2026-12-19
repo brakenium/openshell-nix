@@ -73,6 +73,16 @@ on exit. It also uploads a dereferenced copy of `~/.config/opencode` to
 options) is the place for opencode config; this flake adds no settings options of
 its own; the module seeds `opencode-go/deepseek-v4.1-flash` as the default
 model (overridable via `programs.opencode.settings.model`).
+
+OpenCode sessions are kept per project across sandbox runs in
+`${XDG_STATE_HOME:-~/.local/state}/openshell-nix/sessions/<sha256(project path)>/opencode`
+(SQLite DB, WAL, and shell outputs). The launcher uploads this store before
+running OpenCode and, after stopping the in-sandbox background service so the
+WAL is checkpointed, downloads and atomically swaps it back on exit. A lock
+serializes concurrent runs for the same project; if project or session download
+fails, the sandbox is kept for recovery. This store is separate from the host's
+own `~/.local/share/opencode`; use `opencode session export`/`import` to move
+sessions into a host OpenCode instance.
 `OPENSHELL_NIX_PROJECT` overrides the project path,
 `OPENSHELL_NIX_KEEP=1` keeps the sandbox for debugging.
 

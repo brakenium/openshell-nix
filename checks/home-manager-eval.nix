@@ -184,6 +184,15 @@ pkgs.runCommand "openshell-nix-hm-eval"
     grep -q -- 'sandbox upload "$name" "$stage/opencode" /sandbox/.config' "$launcher/bin/opencode-openshell"
     grep -q -- 'OPENCODE_DISABLE_MODELS_FETCH=1' "$launcher/bin/opencode-openshell"
 
+    # Sessions are kept per project across disposable sandboxes: upload the
+    # host store, stop the in-sandbox server, then download it back.
+    grep -q -- '--env XDG_DATA_HOME=/sandbox/.local/share' "$launcher/bin/opencode-openshell"
+    grep -q -- 'openshell-nix/sessions/$projectKey' "$launcher/bin/opencode-openshell"
+    grep -q -- 'flock 9' "$launcher/bin/opencode-openshell"
+    grep -q -- 'service stop' "$launcher/bin/opencode-openshell"
+    grep -q -- 'sandbox upload "$name" "$sessionStore" /sandbox/.local/share' "$launcher/bin/opencode-openshell"
+    grep -q -- 'sandbox download "$name" "/sandbox/.local/share/opencode"' "$launcher/bin/opencode-openshell"
+
     # A changed generated profile is reconciled against the live gateway one.
     grep -q -- 'profile update' "$setup/bin/openshell-nix-setup"
     grep -q -- 'sha256sum' "$setup/bin/openshell-nix-setup"

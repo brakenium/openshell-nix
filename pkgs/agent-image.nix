@@ -103,6 +103,7 @@ let
     runtimeInputs = [
       openshell.cli
       pkgs.coreutils
+      pkgs.util-linux
     ];
     text = ''
       cli="${openshell.cli}/bin/openshell"
@@ -130,6 +131,17 @@ let
       fi
       configDir="$HOME/${agent.configDir}"
 
+      # Per-project host session store. Key by canonical path so projects with
+      # the same basename do not share sessions.
+      projectKey="$(printf '%s' "$project" | sha256sum | cut -d' ' -f1)"
+      sessionRoot="''${XDG_STATE_HOME:-$HOME/.local/state}/openshell-nix/sessions/$projectKey"
+      sessionStore="$sessionRoot/opencode"
+      mkdir -p "$sessionStore"
+      chmod 700 "$sessionRoot" "$sessionStore"
+      # Serialize runs for the same project; otherwise the last exit wins.
+      exec 9>"$sessionRoot/lock"
+      flock 9
+
       createArgs=(
         --name "$name"
         --from "${imageRef}"
@@ -137,6 +149,7 @@ let
         --detach
         ${lib.concatMapStringsSep " " (name: ''--provider "${name}"'') providerNames}
         --env XDG_CONFIG_HOME=/sandbox/.config
+        --env XDG_DATA_HOME=/sandbox/.local/share
         --env OPENCODE_DISABLE_AUTOUPDATE=1
         --env OPENCODE_DISABLE_MODELS_FETCH=1
       )
@@ -155,19 +168,74 @@ let
       # sandbox. Always bring changes back, even when a later step fails.
       stage="$(mktemp -d)"
       downloaded=0
+      sessionsReady=0
       finish() {
-        rm -rf "$stage"
         if (( downloaded == 0 )); then
           downloaded=1
+          # The background server owns the SQLite DB and its WAL; stop it so
+          # the database is checkpointed before it is copied out.
+          "$cli" sandbox exec "$name" -- "${agent.bin}" service stop >/dev/null 2>&1 || true
+
+          projectOk=0
+          sessionsOk=0
           echo "Downloading /sandbox/$projectName -> $project" >&2
           if "$cli" sandbox download "$name" "/sandbox/$projectName" "$project"; then
+            projectOk=1
+          else
+            echo "ERROR: project download failed; sandbox '$name' kept for recovery" >&2
+          fi
+
+          if (( sessionsReady == 1 )); then
+            mkdir -p "$stage/opencode"
+            if "$cli" sandbox download "$name" "/sandbox/.local/share/opencode" "$stage/opencode"; then
+              newStore="$sessionRoot/opencode.new"
+              rm -rf "$newStore"
+              mkdir -p "$newStore"
+              for f in opencode.db opencode.db-wal; do
+                if [[ -f "$stage/opencode/$f" ]]; then
+                  cp -p "$stage/opencode/$f" "$newStore/$f"
+                fi
+              done
+              if [[ -d "$stage/opencode/shell" ]]; then
+                cp -a "$stage/opencode/shell" "$newStore/shell"
+              fi
+              if [[ -f "$stage/opencode/opencode.db" || ! -f "$sessionStore/opencode.db" ]]; then
+                prevStore="$sessionRoot/opencode.prev"
+                rm -rf "$prevStore"
+                if [[ -d "$sessionStore" ]]; then mv "$sessionStore" "$prevStore"; fi
+                if [[ -f "$newStore/opencode.db" ]]; then
+                  mv "$newStore" "$sessionStore"
+                else
+                  mkdir -p "$sessionStore"
+                fi
+                rm -rf "$prevStore" "$newStore"
+                sessionsOk=1
+              else
+                echo "ERROR: session database missing from download; sandbox '$name' kept for recovery" >&2
+              fi
+              rm -rf "$newStore"
+            elif [[ ! -f "$sessionStore/opencode.db" ]]; then
+              # No prior store and no data directory in the sandbox: nothing to save.
+              sessionsOk=1
+            else
+              echo "ERROR: session download failed; sandbox '$name' kept for recovery" >&2
+            fi
+          elif [[ ! -f "$sessionStore/opencode.db" ]]; then
+            # Upload never completed, so there is no host session data to sync.
+            sessionsOk=1
+          else
+            echo "ERROR: session upload did not complete; sandbox '$name' kept for recovery" >&2
+          fi
+
+          if (( projectOk == 1 && sessionsOk == 1 )); then
             if [[ -z "''${OPENSHELL_NIX_KEEP:-}" ]]; then
               "$cli" sandbox delete "$name" || true
             fi
           else
-            echo "ERROR: download failed; sandbox '$name' kept for recovery" >&2
+            echo "ERROR: keeping sandbox '$name' for recovery" >&2
           fi
         fi
+        rm -rf "$stage"
       }
       trap finish EXIT
 
@@ -178,6 +246,10 @@ let
         cp -rL "$configDir" "$stage/opencode"
         "$cli" sandbox upload "$name" "$stage/opencode" /sandbox/.config
       fi
+      if [[ -f "$sessionStore/opencode.db" ]]; then
+        "$cli" sandbox upload "$name" "$sessionStore" /sandbox/.local/share
+      fi
+      sessionsReady=1
 
       cmd=( "${agent.bin}" )
       if (( $# > 0 )); then cmd+=( "${agent.subcommand}" "$@" ); fi
