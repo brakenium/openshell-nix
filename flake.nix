@@ -24,13 +24,13 @@
       githubMcpAuthFor = pkgs: import ./pkgs/github-mcp-auth.nix { inherit pkgs; };
       agentFor = pkgs: extras: import ./agents/opencode.nix ({ inherit pkgs; } // extras);
       agentImageFor =
-        pkgs: settings: providerName: extras:
+        pkgs: settings: providerNames: extras:
         import ./pkgs/agent-image.nix {
           inherit
             pkgs
             policy
             settings
-            providerName
+            providerNames
             ;
           openshell = openshellFor pkgs;
           agent = agentFor pkgs extras;
@@ -40,7 +40,7 @@
         pkgs:
         let
           o = openshellFor pkgs;
-          a = agentImageFor pkgs { } "opencode-go" { };
+          a = agentImageFor pkgs { } [ "opencode-go" ] { };
         in
         {
           default = o.cli;

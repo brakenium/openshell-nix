@@ -55,6 +55,10 @@ let
 
   ev = evalWith { };
   defaultToml = tomlFor { };
+  githubSettings = {
+    credentialEnvFile = "/run/secrets/openshell-opencode.env";
+    mcp.github.enable = true;
+  };
   dockerToml = tomlFor {
     gateway.computeDriver = "docker";
     mounts = [
@@ -146,7 +150,9 @@ pkgs.runCommand "openshell-nix-hm-eval"
     extraSetup = setupFor {
       agent.extraBinaries = [ "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-extra-mcp/bin/extra-mcp" ];
     };
-    githubLauncher = launcherFor { mcp.github.enable = true; };
+    githubLauncher = launcherFor githubSettings;
+    githubNoCredLauncher = launcherFor { mcp.github.enable = true; };
+    githubSetup = setupFor githubSettings;
     resultFile = pkgs.writeText "openshell-nix-hm-eval.json" result;
   }
   ''
@@ -189,9 +195,19 @@ pkgs.runCommand "openshell-nix-hm-eval"
     grep -q -- 'extra-mcp/bin/extra-mcp' "$extraProfile"
     test "$(grep -o -- '--from "[^"]*"' "$launcher/bin/opencode-openshell")" != "$(grep -o -- '--from "[^"]*"' "$extraLauncher/bin/opencode-openshell")"
 
-    # mcp.github pre-wires the auth wrapper and the real server binary.
+    # mcp.github pre-wires the auth wrapper, the real server binary, and (with
+    # a credential file) the github-mcp provider profile, policy and attachment.
     githubPolicy="$(grep -o '/nix/store/[a-z0-9]*-openshell-opencode-policy.yaml' "$githubLauncher/bin/opencode-openshell" | head -1)"
     grep -q -- 'github-mcp-server/bin/github-mcp-server' "$githubPolicy"
+    grep -q 'api.github.com' "$githubPolicy"
+    grep -q -- '--provider "opencode-go"' "$githubLauncher/bin/opencode-openshell"
+    grep -q -- '--provider "github-mcp"' "$githubLauncher/bin/opencode-openshell"
+    ! grep -q -- '--provider "github-mcp"' "$githubNoCredLauncher/bin/opencode-openshell"
+    grep -q -- '--credential GITHUB_PERSONAL_ACCESS_TOKEN' "$githubSetup/bin/openshell-nix-setup"
+    grep -q 'provider-imported-github-mcp' "$githubSetup/bin/openshell-nix-setup"
+    githubProfile="$(grep -o '/nix/store/[a-z0-9]*-openshell-github-mcp.json' "$githubSetup/bin/openshell-nix-setup" | head -1)"
+    grep -q 'GITHUB_PERSONAL_ACCESS_TOKEN' "$githubProfile"
+    grep -q 'api.github.com' "$githubProfile"
 
     cp "$resultFile" "$out"
   ''

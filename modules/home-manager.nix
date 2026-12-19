@@ -168,6 +168,13 @@ let
   }) (defaultZones // cfg.policy.zones);
 
   provider = cfg.policy.providers.opencode-go;
+  githubEndpoint = {
+    host = "api.github.com";
+    port = 443;
+  };
+  # The GitHub provider needs a credential file: github-mcp-server-auth only
+  # accepts the injected token, so without one the MCP server cannot authenticate.
+  githubProviderEnabled = cfg.mcp.github.enable && cfg.credentialEnvFile != null;
 
   policySettings = {
     mode = cfg.policy.mode;
@@ -177,20 +184,32 @@ let
     extraAllowedRanges = cfg.policy.extraAllowedRanges;
     filesystemReadOnly = cfg.policy.filesystemReadOnly;
     filesystemReadWrite = cfg.policy.filesystemReadWrite;
-    providers = lib.optionalAttrs provider.enable {
-      opencode-go = {
-        inherit (provider) enable paths;
-        inherit (provider) endpoint;
+    providers =
+      lib.optionalAttrs provider.enable {
+        opencode-go = {
+          inherit (provider) enable paths;
+          inherit (provider) endpoint;
+        };
+      }
+      // lib.optionalAttrs githubProviderEnabled {
+        github-mcp = {
+          enable = true;
+          endpoint = githubEndpoint;
+          paths = [ "/**" ];
+          protocol = "rest";
+          access = "read-write";
+        };
       };
-    };
     inherit (cfg) mounts;
   };
 
-  # providerName = null: the launcher omits --provider, so a disabled provider
-  # is absent end to end (no profile, no provider create, no attach).
-  agentImage = agentImageFor agentPkgs policySettings (
-    if provider.enable then "opencode-go" else null
-  ) agentExtras;
+  # Empty list: the launcher omits --provider, so disabled providers are absent
+  # end to end (no profile, no provider create, no attach).
+  providerNames =
+    lib.optionals provider.enable [ "opencode-go" ]
+    ++ lib.optionals githubProviderEnabled [ "github-mcp" ];
+
+  agentImage = agentImageFor agentPkgs policySettings providerNames agentExtras;
   allowedIps = policy.allowedIpsFor { inherit (policySettings) extraAllowedRanges localServices; };
 
   # Bare CLI name gets the nixpkgs binary; an absolute path uses the host's
@@ -276,6 +295,43 @@ let
   };
   profileFile = pkgs.writeText "openshell-opencode-go.json" (builtins.toJSON profile);
 
+  # Same provider mechanism for the GitHub MCP server: inside the sandbox the
+  # token is a placeholder env var and the gateway binds the real credential to
+  # api.github.com endpoints for the injected server binary.
+  githubProfile = {
+    id = "github-mcp";
+    display_name = "GitHub MCP";
+    description = "GitHub API access for the sandboxed GitHub MCP server";
+    category = "mcp";
+    inference_capable = false;
+    credentials = [
+      {
+        name = "access_token";
+        description = "GitHub personal access token";
+        env_vars = [ "GITHUB_PERSONAL_ACCESS_TOKEN" ];
+        required = true;
+        auth_style = "bearer";
+        header_name = "authorization";
+      }
+    ];
+    discovery.credentials = [ "access_token" ];
+    endpoints = [
+      {
+        host = githubEndpoint.host;
+        port = githubEndpoint.port;
+        path = "/**";
+        protocol = "rest";
+        access = "read-write";
+        enforcement = cfg.policy.mode;
+        allowed_ips = allowedIps;
+        allow_encoded_slash = true;
+      }
+    ];
+    # Only the real MCP server binary may present the placeholder token.
+    binaries = [ (lib.getExe githubPkgs.github-mcp-server) ];
+  };
+  githubProfileFile = pkgs.writeText "openshell-github-mcp.json" (builtins.toJSON githubProfile);
+
   # Keep the implicit IPv4-only deny explicit: while IPv6 DNS egress is
   # disabled, an operator-injected IPv6 CIDR must fail the build rather than
   # silently opening v6. lib/policy.nix stays generic for IPv6 consumers.
@@ -336,27 +392,46 @@ let
     }
   ];
 
-  secretFile =
-    if provider.tokenExchange != null then
-      provider.tokenExchange.secretEnvFile
-    else
-      cfg.credentialEnvFile;
-
-  createArgs =
-    if provider.tokenExchange != null then "--runtime-credentials" else "--credential OPENCODE_API_KEY";
-
-  refreshArgs =
-    if provider.tokenExchange != null then
-      ''
-        openshell provider refresh configure opencode-go \
-          --credential-key OPENCODE_API_KEY \
-          --strategy oauth2-client-credentials \
-          --material client_id=${lib.escapeShellArg provider.tokenExchange.clientId} \
-          --secret-material-env client_secret=OPENSHELL_CLIENT_SECRET \
-          --secret-material-key client_secret
-      ''
-    else
-      "";
+  providerSpecs =
+    lib.optional provider.enable {
+      name = "opencode-go";
+      profileFile = profileFile;
+      # Keep the original marker names so an upgrade does not re-create the
+      # already configured opencode-go provider.
+      profileMarker = "profile-imported";
+      providerMarker = "provider-created";
+      secretFile =
+        if provider.tokenExchange != null then
+          provider.tokenExchange.secretEnvFile
+        else
+          cfg.credentialEnvFile;
+      createArgs =
+        if provider.tokenExchange != null then
+          "--runtime-credentials"
+        else
+          "--credential OPENCODE_API_KEY";
+      refreshArgs =
+        if provider.tokenExchange != null then
+          ''
+            openshell provider refresh configure opencode-go \
+              --credential-key OPENCODE_API_KEY \
+              --strategy oauth2-client-credentials \
+              --material client_id=${lib.escapeShellArg provider.tokenExchange.clientId} \
+              --secret-material-env client_secret=OPENSHELL_CLIENT_SECRET \
+              --secret-material-key client_secret
+          ''
+        else
+          "";
+    }
+    ++ lib.optional githubProviderEnabled {
+      name = "github-mcp";
+      profileFile = githubProfileFile;
+      profileMarker = "profile-imported-github-mcp";
+      providerMarker = "provider-created-github-mcp";
+      secretFile = cfg.credentialEnvFile;
+      createArgs = "--credential GITHUB_PERSONAL_ACCESS_TOKEN";
+      refreshArgs = "";
+    };
 
   # Landlock ABI 3 / seccomp notify cannot be checked cheaply
   # from userspace; the real gate is upstream's fail-closed enforcement probe,
@@ -482,38 +557,43 @@ let
         exit 1
       fi
 
-      ${lib.optionalString provider.enable ''
-        # Reconcile the imported profile when this flake's generated one changes:
-        # profile update needs the live resource_version, so export it and
-        # overwrite only the generated fields.
-        profileHash="$(sha256sum "${profileFile}" | cut -d' ' -f1)"
-        if [[ ! -e "$stateDir/profile-imported" ]]; then
-          openshell profile import -f "${profileFile}"
-          echo "$profileHash" > "$stateDir/profile-imported"
-        elif [[ "$(cat "$stateDir/profile-imported")" != "$profileHash" ]]; then
-          updated="$stateDir/profile-update.json"
-          openshell profile export opencode-go -o json |
-            jq --slurpfile generated "${profileFile}" '. * $generated[0]' > "$updated"
-          openshell profile update opencode-go -f "$updated"
-          rm -f "$updated"
-          echo "$profileHash" > "$stateDir/profile-imported"
-        fi
-        if [[ ! -e "$stateDir/provider-created" ]]; then
-          ${lib.optionalString (secretFile != null) ''
-            if [[ ! -f "${secretFile}" ]]; then
-              echo "openshell-nix: secret env file ${secretFile} is missing" >&2
-              exit 1
-            fi
-            set -a
-            # shellcheck disable=SC1091  # sops file exists at activation, not build time
-            . "${secretFile}"
-            set +a
-          ''}
-          openshell provider create --name opencode-go --type opencode-go \
-            ${createArgs} ${lib.concatMapStringsSep " " lib.escapeShellArg cfg.extraProviderCreateArgs}
-          ${refreshArgs}
-          touch "$stateDir/provider-created"
-        fi
+      ${lib.optionalString (providerSpecs != [ ]) ''
+        ${lib.concatMapStringsSep "\n" (p: ''
+          # Reconcile the imported profile when this flake's generated one changes:
+          # profile update needs the live resource_version, so export it and
+          # overwrite only the generated fields.
+          profileHash="$(sha256sum "${p.profileFile}" | cut -d' ' -f1)"
+          if [[ ! -e "$stateDir/${p.profileMarker}" ]]; then
+            openshell profile import -f "${p.profileFile}"
+            echo "$profileHash" > "$stateDir/${p.profileMarker}"
+          elif [[ "$(cat "$stateDir/${p.profileMarker}")" != "$profileHash" ]]; then
+            updated="$stateDir/profile-update-${p.name}.json"
+            openshell profile export ${p.name} -o json |
+              jq --slurpfile generated "${p.profileFile}" '. * $generated[0]' > "$updated"
+            openshell profile update ${p.name} -f "$updated"
+            rm -f "$updated"
+            echo "$profileHash" > "$stateDir/${p.profileMarker}"
+          fi
+        '') providerSpecs}
+
+        ${lib.concatMapStringsSep "\n" (p: ''
+          if [[ ! -e "$stateDir/${p.providerMarker}" ]]; then
+            ${lib.optionalString (p.secretFile != null) ''
+              if [[ ! -f "${p.secretFile}" ]]; then
+                echo "openshell-nix: secret env file ${p.secretFile} is missing" >&2
+                exit 1
+              fi
+              set -a
+              # shellcheck disable=SC1091  # sops file exists at activation, not build time
+              . "${p.secretFile}"
+              set +a
+            ''}
+            openshell provider create --name ${p.name} --type ${p.name} \
+              ${p.createArgs} ${lib.concatMapStringsSep " " lib.escapeShellArg cfg.extraProviderCreateArgs}
+            ${p.refreshArgs}
+            touch "$stateDir/${p.providerMarker}"
+          fi
+        '') providerSpecs}
       ''}
     '';
   };
@@ -554,7 +634,7 @@ in
     };
 
     mcp.github.enable = lib.mkEnableOption (
-      "pre-wired GitHub MCP server (githubMcpAuth in the agent image and a programs.mcp entry)"
+      "pre-wired GitHub MCP server (githubMcpAuth in the agent image, a programs.mcp entry, and a github-mcp provider when credentialEnvFile is set)"
     );
 
     gateway = {
@@ -740,7 +820,7 @@ in
     credentialEnvFile = lib.mkOption {
       type = lib.types.nullOr str;
       default = null;
-      description = "Any env file defining OPENCODE_API_KEY (e.g. a sops-nix secret path); sourced at activation only, never in the Nix store or sandbox.";
+      description = "Any env file defining the provider credentials (OPENCODE_API_KEY; GITHUB_PERSONAL_ACCESS_TOKEN when mcp.github.enable is set), e.g. a sops-nix secret path; sourced at activation only, never in the Nix store or sandbox.";
     };
     extraProviderCreateArgs = lib.mkOption {
       type = lib.types.listOf str;

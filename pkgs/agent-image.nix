@@ -4,13 +4,14 @@
   agent,
   policy,
   settings ? { },
-  providerName ? "opencode-go",
+  providerNames ? [ "opencode-go" ],
 }:
 
 # Agent OCI image + launcher. No bind mount and no auth material by default:
 # the project is uploaded to /sandbox, the agent runs there, and changes are
 # downloaded back. The opt-in `mounts` setting bypasses that isolation.
-# `providerName = null` attaches no provider (omit --provider).
+# `providerNames = [ ]` attaches no provider (omit --provider); each name adds
+# its own repeatable --provider flag.
 let
   inherit (pkgs) lib;
   imageName = "openshell/${agent.name}";
@@ -117,7 +118,7 @@ let
         --from "${imageRef}"
         --policy "${policyFile}"
         --detach
-        ${lib.optionalString (providerName != null) ''--provider "${providerName}"''}
+        ${lib.concatMapStringsSep " " (name: ''--provider "${name}"'') providerNames}
         --env XDG_CONFIG_HOME=/sandbox/.config
         --env OPENCODE_DISABLE_AUTOUPDATE=1
         --env OPENCODE_DISABLE_MODELS_FETCH=1

@@ -36,7 +36,9 @@ Licensed GPL-3.0 (see [LICENSE](LICENSE)).
   into the launcher. IPv6 DNS egress is disabled by default.
 - Optional pre-wired GitHub MCP: `programs.opencode.openshell.mcp.github.enable = true`
   adds `githubMcpAuth` and the real `github-mcp-server` binary to the agent
-  image/policy and registers the server in `programs.mcp.servers.github`.
+  image/policy, registers the server in `programs.mcp.servers.github`, and
+  (when `credentialEnvFile` is set) wires a `github-mcp` OpenShell provider so
+  the token is bound by the gateway rather than exposed in the sandbox.
 - NixOS module (optional, root-only): Podman (rootless by default) or Docker,
   subuid/subgid ranges, `loginctl enable-linger`.
 
@@ -55,8 +57,8 @@ Home Manager side (inside the user's HM config):
   imports = [ inputs.openshell-nix.homeManagerModules.default ];
   programs.opencode.openshell = {
     enable = true;
-    # any env file with OPENCODE_API_KEY=..., read at activation only:
-    credentialEnvFile = config.sops.secrets."opencode-api-key".path;
+    # any env file with the enabled providers' credentials, read at activation only:
+    credentialEnvFile = config.sops.secrets."openshell-opencode".path;
   };
 }
 ```
@@ -212,12 +214,25 @@ openshell provider update opencode-go --credential OPENCODE_API_KEY
 endpoints, no profile import, no provider create and no `--provider` on the
 launcher.
 
-`credentialEnvFile` accepts **any** env file with an `OPENCODE_API_KEY=...` line:
+`credentialEnvFile` accepts **any** env file with an `OPENCODE_API_KEY=...` line
+(and `GITHUB_PERSONAL_ACCESS_TOKEN=...` when `mcp.github.enable = true`):
 a plain file (`chmod 600`), a sops-nix secret via HM
-(`config.sops.secrets."opencode-api-key".path`, which works on Arch too), or your
-secret manager's equivalent. It is sourced only inside the activation script —
-nothing lands in the Nix store and the key is never shipped to the sandbox.
-File permissions are the operator's responsibility.
+(`config.sops.secrets."openshell-opencode".path`, which works on Arch too), or
+your secret manager's equivalent. It is sourced only inside the activation
+script — nothing lands in the Nix store and the key is never shipped to the
+sandbox. File permissions are the operator's responsibility.
+
+With `mcp.github.enable = true` and `credentialEnvFile` set, a `github-mcp`
+provider profile is generated (`api.github.com:443`, `/**` read-write, bearer
+`GITHUB_PERSONAL_ACCESS_TOKEN`, bound to the in-image `github-mcp-server`
+binary). The gateway injects a
+placeholder for `GITHUB_PERSONAL_ACCESS_TOKEN` into the sandbox and binds the
+real credential on matching requests from `github-mcp-server`, just like the
+`opencode-go` provider; the launcher attaches both providers. Rotate with
+`set -a; . <credentialEnvFile>; set +a; openshell provider update github-mcp
+--credential GITHUB_PERSONAL_ACCESS_TOKEN`. When `credentialEnvFile` is unset,
+the `github-mcp` provider is omitted and `githubMcpAuth` has no token to inject,
+so the MCP server cannot authenticate.
 
 For short-lived keys, set
 `policy.providers.opencode-go.tokenExchange = { tokenEndpoint = ...; clientId =
@@ -330,10 +345,12 @@ the gateway skips cert generation.
 - `packages.<system>.opencode-openshell` is the launcher;
   `packages.<system>.agent-image` is the OCI agent image;
   `packages.<system>.github-mcp-server-auth` is the GitHub MCP stdio wrapper
-  (prefers `GITHUB_PERSONAL_ACCESS_TOKEN`, otherwise reads the `gh` CLI
-  credential store). Set `programs.opencode.openshell.mcp.github.enable = true`
-  to include it and the `github-mcp-server` binary in the agent image/policy
-  and register it under `programs.mcp.servers.github`.
+  (requires `GITHUB_PERSONAL_ACCESS_TOKEN`, which OpenShell injects as a
+  provider placeholder under credential binding). Set
+  `programs.opencode.openshell.mcp.github.enable = true` to include
+  it and the `github-mcp-server` binary in the agent image/policy, register it
+  under `programs.mcp.servers.github`, and wire the `github-mcp` provider when
+  `credentialEnvFile` is set.
 - The agent interface is generic (`agents/opencode.nix` supplies bin, config/auth
   locations, tool list); adding another agent means another `agents/*.nix` and
   wiring, no changes to the policy builder.
