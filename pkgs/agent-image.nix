@@ -43,18 +43,35 @@ let
     finalImageTag = "24.04";
   };
 
+  nixEnable = agent.nixEnable or false;
+  nixConf = pkgs.writeText "nix.conf" ''
+    experimental-features = nix-command flakes
+    sandbox = false
+    build-users-group =
+  '';
+
   image = pkgs.dockerTools.buildLayeredImage {
     name = imageName;
     tag = imageTag;
     fromImage = base;
     inherit contents;
+    # OpenShell runs the agent as uid 1000 (ubuntu). Single-user Nix needs
+    # /nix writable by that user, so seed the store/state dirs and hand them
+    # over in the customization layer.
+    extraCommands = lib.optionalString nixEnable ''
+      mkdir -p etc/nix nix/store nix/var/nix/db nix/var/nix/profiles nix/var/nix/gcroots
+      cp ${nixConf} etc/nix/nix.conf
+      chmod 0444 etc/nix/nix.conf
+      chown -R 1000:1000 nix
+    '';
     config = {
       WorkingDir = "/sandbox";
       Entrypoint = [ agent.bin ];
       Env = [
         "PATH=${lib.makeBinPath ([ agent.package ] ++ agent.tools ++ agent.baseTools)}:/usr/bin:/bin"
         "SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
-      ];
+      ]
+      ++ lib.optionals nixEnable [ "NIX_CONF_DIR=/etc/nix" ];
     };
   };
 

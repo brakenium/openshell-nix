@@ -166,6 +166,7 @@ by OpenShell regardless of `allowed_ips`.
 | --- | --- | --- |
 | `extraPackages` | `[]` | Packages copied into the agent image (and onto PATH). Use for stdio MCP servers and other tools the sandbox needs. |
 | `extraBinaries` | `[]` | Absolute in-image executable paths added to the sandbox and provider policies. OpenShell matches `/proc/<pid>/exe`, so name the real binary, not a wrapper. |
+| `nix.enable` | `false` | Install single-user Nix in the agent image: adds `nix` to PATH/policy binaries, writes `/etc/nix/nix.conf` with `nix-command flakes` (`sandbox = false`, no build users), and makes `/nix` read-write instead of `/nix/store` read-only. |
 
 An HTTP MCP at `https://mcp.example.com/mcp` needs a zone with
 `default = "allow"` and

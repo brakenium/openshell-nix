@@ -2,6 +2,7 @@
   pkgs,
   extraPackages ? [ ],
   extraBinaries ? [ ],
+  nix ? false,
 }:
 
 # Generic agent interface consumed by pkgs/agent-image.nix and the HM module.
@@ -10,6 +11,9 @@
 # binaries[] and the provider profile's binaries[] can name them verbatim.
 # `bin/opencode` is a launcher that execs the hidden `.opencode-wrapped` ELF;
 # OpenShell matches /proc/<pid>/exe, so both paths must be allowed.
+let
+  inherit (pkgs) lib;
+in
 rec {
   name = "opencode";
 
@@ -19,6 +23,7 @@ rec {
     pkgs.gh
     pkgs.rtk
   ]
+  ++ lib.optionals nix [ pkgs.nix ]
   ++ extraPackages;
   baseTools = [
     pkgs.bash
@@ -34,7 +39,11 @@ rec {
     "${pkgs.gh}/bin/gh"
     "${pkgs.rtk}/bin/rtk"
   ]
+  ++ lib.optionals nix [ "${pkgs.nix}/bin/nix" ]
   ++ extraBinaries;
+  # Exposed so agent-image can add the single-user config/state dirs without
+  # a second option.
+  nixEnable = nix;
 
   # Location in the *host* home, uploaded into the sandbox by the launcher.
   # auth.json is deliberately absent from the image: OPENCODE_API_KEY arrives

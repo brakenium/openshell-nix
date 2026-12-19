@@ -150,6 +150,7 @@ pkgs.runCommand "openshell-nix-hm-eval"
     extraSetup = setupFor {
       agent.extraBinaries = [ "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-extra-mcp/bin/extra-mcp" ];
     };
+    nixLauncher = launcherFor { agent.nix.enable = true; };
     githubLauncher = launcherFor githubSettings;
     githubNoCredLauncher = launcherFor { mcp.github.enable = true; };
     githubSetup = setupFor githubSettings;
@@ -194,6 +195,17 @@ pkgs.runCommand "openshell-nix-hm-eval"
     extraProfile="$(grep -o '/nix/store/[a-z0-9]*-openshell-opencode-go.json' "$extraSetup/bin/openshell-nix-setup" | head -1)"
     grep -q -- 'extra-mcp/bin/extra-mcp' "$extraProfile"
     test "$(grep -o -- '--from "[^"]*"' "$launcher/bin/opencode-openshell")" != "$(grep -o -- '--from "[^"]*"' "$extraLauncher/bin/opencode-openshell")"
+
+    # Nix is opt-in: it adds the binary to the image/policy, makes /nix
+    # read-write instead of /nix/store read-only, and changes the image tag.
+    defaultPolicy="$(grep -o '/nix/store/[a-z0-9]*-openshell-opencode-policy.yaml' "$launcher/bin/opencode-openshell" | head -1)"
+    nixPolicy="$(grep -o '/nix/store/[a-z0-9]*-openshell-opencode-policy.yaml' "$nixLauncher/bin/opencode-openshell" | head -1)"
+    grep -q '"/nix/store"' "$defaultPolicy"
+    ! grep -q -- '${pkgs.nix}/bin/nix' "$defaultPolicy"
+    grep -q '"/nix"' "$nixPolicy"
+    ! grep -q '"/nix/store"' "$nixPolicy"
+    grep -q -- '${pkgs.nix}/bin/nix' "$nixPolicy"
+    test "$(grep -o -- '--from "[^"]*"' "$launcher/bin/opencode-openshell")" != "$(grep -o -- '--from "[^"]*"' "$nixLauncher/bin/opencode-openshell")"
 
     # mcp.github pre-wires the auth wrapper, the real server binary, and (with
     # a credential file) the github-mcp provider profile, policy and attachment.

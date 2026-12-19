@@ -26,6 +26,7 @@ let
     extraBinaries =
       lib.optionals cfg.mcp.github.enable [ (lib.getExe githubPkgs.github-mcp-server) ]
       ++ cfg.agent.extraBinaries;
+    nix = cfg.agent.nix.enable;
   };
   agent = agentFor agentPkgs agentExtras;
 
@@ -182,8 +183,13 @@ let
     zones = cleanZones;
     localServices = cfg.policy.localServices;
     extraAllowedRanges = cfg.policy.extraAllowedRanges;
-    filesystemReadOnly = cfg.policy.filesystemReadOnly;
-    filesystemReadWrite = cfg.policy.filesystemReadWrite;
+    filesystemReadOnly =
+      if cfg.agent.nix.enable then
+        lib.filter (p: p != "/nix/store") cfg.policy.filesystemReadOnly
+      else
+        cfg.policy.filesystemReadOnly;
+    filesystemReadWrite =
+      cfg.policy.filesystemReadWrite ++ lib.optional cfg.agent.nix.enable "/nix";
     providers =
       lib.optionalAttrs provider.enable {
         opencode-go = {
@@ -631,6 +637,9 @@ in
           (not a wrapper) of each extra package.
         '';
       };
+      nix.enable = lib.mkEnableOption (
+        "single-user Nix in the agent image (nix on PATH, /etc/nix/nix.conf with flakes, writable /nix)"
+      );
     };
 
     mcp.github.enable = lib.mkEnableOption (
