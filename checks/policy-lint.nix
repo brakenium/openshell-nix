@@ -63,6 +63,15 @@ let
           port = 443;
         };
       };
+      providers."github-mcp" = {
+        endpoint = {
+          host = "api.github.com";
+          port = 443;
+        };
+        paths = [ "/**" ];
+        protocol = "rest";
+        access = "read-write";
+      };
     };
     push = {
       zones.example = {

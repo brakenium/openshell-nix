@@ -100,9 +100,7 @@ rec {
           z: mapAttrsToList (n: e: e.host or (lib.replaceStrings [ "**" ] [ n ] z.host)) (z.exceptions or { })
         ) (attrValues zones))
         (map (s: s.host) (attrValues localServices))
-        (optional (
-          providers ? "opencode-go" && providers.opencode-go ? endpoint
-        ) providers.opencode-go.endpoint.host)
+        (concatMap (p: optional (p ? endpoint) p.endpoint.host) (attrValues providers))
       ];
 
       publicPolicy = policy "public-read" (
@@ -169,36 +167,50 @@ rec {
           })
         ];
 
+      providerPolicyName =
+        name: p:
+        p.policyName or (if name == "opencode-go" then "opencode-inference" else "provider-${name}");
+
       providerPolicy =
+        name: p:
         let
-          p = providers."opencode-go";
           e =
             p.endpoint or {
               host = "opencode.ai";
               port = 443;
             };
-          paths = p.paths or presets.opencodeInference.paths;
-        in
-        policy "opencode-inference" (
-          map (
-            path:
-            ep (
+          preset =
+            if p ? protocol || p ? access then
               {
-                inherit (e) host;
-                inherit (e) port;
-                inherit path;
+                protocol = p.protocol or "rest";
+                access = p.access or "read-write";
               }
-              // lib.filterAttrs (n: _: n != "paths") presets.opencodeInference
-            )
-          ) paths
-        );
+            else if name == "opencode-go" then
+              lib.filterAttrs (n: _: n != "paths") presets.opencodeInference
+            else
+              {
+                protocol = "rest";
+                access = "read-write";
+              };
+          paths =
+            p.paths or (if name == "opencode-go" then presets.opencodeInference.paths else [ "/**" ]);
+        in
+        map (path: ep ({ inherit (e) host; inherit (e) port; inherit path; } // preset)) paths;
 
       networkPolicies = lib.listToAttrs (concatLists [
         (optional publicRead (lib.nameValuePair "public-read" publicPolicy))
         (mapAttrsToList (n: z: lib.nameValuePair "zone-${n}" (zonePolicy n z)) zones)
         (mapAttrsToList (n: s: lib.nameValuePair "local-${n}" (localPolicy n s)) localServices)
-        (optional (providers ? "opencode-go" && (providers."opencode-go".enable or true)) (
-          lib.nameValuePair "opencode-inference" providerPolicy
+        (concatLists (
+          mapAttrsToList (
+            n: p:
+            optional (p.enable or true) (
+              let
+                policyName = providerPolicyName n p;
+              in
+              lib.nameValuePair policyName (policy policyName (providerPolicy n p))
+            )
+          ) providers
         ))
       ]);
     in

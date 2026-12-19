@@ -144,6 +144,10 @@ Only needed for the four root settings HM cannot do; skip it on Arch:
 | `filesystemReadOnly` / `filesystemReadWrite` | includes `/nix/store`, `/sandbox` | Landlock `best_effort` compatibility is fixed. |
 | `providers.opencode-go` | enabled | Endpoint host/port, paths, in-image `binaries`, optional `tokenExchange`. `enable = false` drops the provider end to end. |
 
+`lib.policy.mkPolicy` is provider-generic: any `providers.<name>` entry with an
+`endpoint`, `paths`, `protocol`/`access`, and optional `policyName` generates a
+`provider-<name>` network policy (or `opencode-inference` for `opencode-go`).
+
 Every 80/443 endpoint (public-read, zone, local service, provider) shares one
 byte-identical `allowed_ips` list: OpenShell's linter rejects overlapping port
 endpoints with differing `allowed_ips`. The list is the public IPv4 complement

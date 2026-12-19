@@ -133,6 +133,20 @@ in
     expected = false;
   };
 
+  testGenericProvider = {
+    expr =
+      let
+        p = mk {
+          providers."github-mcp" = {
+            endpoint.host = "api.github.com";
+          };
+        };
+      in
+      builtins.hasAttr "provider-github-mcp" p.network_policies
+      && lib.any (e: e.host == "api.github.com") (endpoints p);
+    expected = true;
+  };
+
   testNoPublicRead = {
     expr = builtins.hasAttr "public-read" (mk { publicRead = false; }).network_policies;
     expected = false;
