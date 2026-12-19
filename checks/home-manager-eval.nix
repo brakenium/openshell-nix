@@ -23,6 +23,10 @@ let
         type = lib.types.attrsOf lib.types.anything;
         default = { };
       };
+      programs.mcp = lib.mkOption {
+        type = lib.types.attrsOf lib.types.anything;
+        default = { };
+      };
     };
   };
   evalWith =
@@ -101,6 +105,14 @@ let
       }));
     seededGoModel =
       (configFor { }).programs.opencode.settings.model == "opencode-go/deepseek-v4.1-flash";
+    githubMcpDisabled = !(lib.hasAttr "github" ((configFor { }).programs.mcp.servers or { }));
+    githubMcpPrograms =
+      let
+        mcp = (configFor { mcp.github.enable = true; }).programs.mcp;
+      in
+      mcp.enable
+      && lib.hasSuffix "/bin/github-mcp-server-auth" mcp.servers.github.command
+      && mcp.servers.github.args == [ "stdio" ];
     # Gateway wanted by default.target plus After=default.target on the gateway
     # created a boot ordering cycle with the setup unit (After=gateway).
     gatewayNoAfterDefault =
@@ -134,6 +146,7 @@ pkgs.runCommand "openshell-nix-hm-eval"
     extraSetup = setupFor {
       agent.extraBinaries = [ "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-extra-mcp/bin/extra-mcp" ];
     };
+    githubLauncher = launcherFor { mcp.github.enable = true; };
     resultFile = pkgs.writeText "openshell-nix-hm-eval.json" result;
   }
   ''
@@ -175,6 +188,10 @@ pkgs.runCommand "openshell-nix-hm-eval"
     extraProfile="$(grep -o '/nix/store/[a-z0-9]*-openshell-opencode-go.json' "$extraSetup/bin/openshell-nix-setup" | head -1)"
     grep -q -- 'extra-mcp/bin/extra-mcp' "$extraProfile"
     test "$(grep -o -- '--from "[^"]*"' "$launcher/bin/opencode-openshell")" != "$(grep -o -- '--from "[^"]*"' "$extraLauncher/bin/opencode-openshell")"
+
+    # mcp.github pre-wires the auth wrapper and the real server binary.
+    githubPolicy="$(grep -o '/nix/store/[a-z0-9]*-openshell-opencode-policy.yaml' "$githubLauncher/bin/opencode-openshell" | head -1)"
+    grep -q -- 'github-mcp-server/bin/github-mcp-server' "$githubPolicy"
 
     cp "$resultFile" "$out"
   ''

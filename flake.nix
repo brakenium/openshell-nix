@@ -21,6 +21,7 @@
       };
 
       openshellFor = pkgs: import ./pkgs/openshell.nix { inherit pkgs; };
+      githubMcpAuthFor = pkgs: import ./pkgs/github-mcp-auth.nix { inherit pkgs; };
       agentFor = pkgs: extras: import ./agents/opencode.nix ({ inherit pkgs; } // extras);
       agentImageFor =
         pkgs: settings: providerName: extras:
@@ -54,6 +55,7 @@
           supervisor-image = o.supervisorImage;
           agent-image = a.image;
           opencode-openshell = a.launcher;
+          github-mcp-server-auth = githubMcpAuthFor pkgs;
         };
     in
     {
@@ -77,6 +79,7 @@
               sandboxImage
               supervisorImage
               ;
+            githubMcpAuth = githubMcpAuthFor prev;
           };
       };
 
@@ -85,6 +88,7 @@
       homeManagerModules.default = import ./modules/home-manager.nix {
         inherit
           openshellFor
+          githubMcpAuthFor
           agentFor
           agentImageFor
           policy

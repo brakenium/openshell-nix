@@ -34,6 +34,9 @@ Licensed GPL-3.0 (see [LICENSE](LICENSE)).
   gateway's encrypted store, never the Nix store). CLI + launcher and a
   read-only `openshell-nix-preflight` go on `PATH`; the policy YAML is baked
   into the launcher. IPv6 DNS egress is disabled by default.
+- Optional pre-wired GitHub MCP: `programs.opencode.openshell.mcp.github.enable = true`
+  adds `githubMcpAuth` and the real `github-mcp-server` binary to the agent
+  image/policy and registers the server in `programs.mcp.servers.github`.
 - NixOS module (optional, root-only): Podman (rootless by default) or Docker,
   subuid/subgid ranges, `loginctl enable-linger`.
 
@@ -316,11 +319,17 @@ the gateway skips cert generation.
 ## Overriding / reusing
 
 - `overlays.default` provides `pkgs.openshell-nix.{cli,gateway,driverPodman,
-  driverDocker,supervisor,sandbox,drivers,sandboxImage,supervisorImage}`.
+  driverDocker,supervisor,sandbox,drivers,sandboxImage,supervisorImage,
+  githubMcpAuth}`.
 - `lib` exposes `publicIps`, `presets`, and `policy` (`mkPolicy`, `toYAML`,
   `allowedIpsFor`) for consumers building their own policies or agent definitions.
 - `packages.<system>.opencode-openshell` is the launcher;
-  `packages.<system>.agent-image` is the OCI agent image.
+  `packages.<system>.agent-image` is the OCI agent image;
+  `packages.<system>.github-mcp-server-auth` is the GitHub MCP stdio wrapper
+  (prefers `GITHUB_PERSONAL_ACCESS_TOKEN`, otherwise reads the `gh` CLI
+  credential store). Set `programs.opencode.openshell.mcp.github.enable = true`
+  to include it and the `github-mcp-server` binary in the agent image/policy
+  and register it under `programs.mcp.servers.github`.
 - The agent interface is generic (`agents/opencode.nix` supplies bin, config/auth
   locations, tool list); adding another agent means another `agents/*.nix` and
   wiring, no changes to the policy builder.

@@ -1,5 +1,6 @@
 {
   openshellFor,
+  githubMcpAuthFor,
   agentFor,
   agentImageFor,
   policy,
@@ -17,8 +18,14 @@ let
   # The agent image uses this flake's own nixpkgs input for opencode, so it
   # matches the upstream OpenShell integrations regardless of the host channel.
   agentPkgs = pkgs.extend (_: _: { inherit (pkgsFor pkgs.system) opencode; });
+  githubPkgs = pkgsFor pkgs.system;
+  githubMcpAuth = githubMcpAuthFor githubPkgs;
   agentExtras = {
-    inherit (cfg.agent) extraPackages extraBinaries;
+    extraPackages =
+      lib.optionals cfg.mcp.github.enable [ githubMcpAuth ] ++ cfg.agent.extraPackages;
+    extraBinaries =
+      lib.optionals cfg.mcp.github.enable [ (lib.getExe githubPkgs.github-mcp-server) ]
+      ++ cfg.agent.extraBinaries;
   };
   agent = agentFor agentPkgs agentExtras;
 
@@ -546,6 +553,10 @@ in
       };
     };
 
+    mcp.github.enable = lib.mkEnableOption (
+      "pre-wired GitHub MCP server (githubMcpAuth in the agent image and a programs.mcp entry)"
+    );
+
     gateway = {
       bindAddress = lib.mkOption {
         type = str;
@@ -741,6 +752,14 @@ in
     # Upstream OpenCode-in-OpenShell pattern: seed a Go model so a slow
     # provider-config fetch cannot fall back to a free (policy-denied) model.
     programs.opencode.settings.model = lib.mkDefault "opencode-go/deepseek-v4.1-flash";
+
+    programs.mcp = lib.mkIf cfg.mcp.github.enable {
+      enable = true;
+      servers.github = {
+        command = lib.getExe githubMcpAuth;
+        args = [ "stdio" ];
+      };
+    };
 
     home.packages = [
       cfg.cliPackage
