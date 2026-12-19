@@ -532,7 +532,9 @@ let
       cli=${lib.escapeShellArg cfg.gateway.containerCli}
       export XDG_CONFIG_HOME="''${XDG_CONFIG_HOME:-$HOME/.config}"
       export XDG_STATE_HOME="''${XDG_STATE_HOME:-$HOME/.local/state}"
-      export OPENSHELL_LOCAL_TLS_DIR="$XDG_STATE_HOME/openshell/tls"
+      # Match the gateway unit's %h-based cert dir; a custom XDG_STATE_HOME must
+      # not point the CLI at a different TLS directory than the gateway uses.
+      export OPENSHELL_LOCAL_TLS_DIR="$HOME/.local/state/openshell/tls"
       stateDir="$XDG_STATE_HOME/openshell-nix"
       mkdir -p "$stateDir"
 
