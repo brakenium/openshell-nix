@@ -62,7 +62,10 @@ let
       mkdir -p etc/nix nix/store nix/var/nix/db nix/var/nix/profiles nix/var/nix/gcroots
       cp ${nixConf} etc/nix/nix.conf
       chmod 0444 etc/nix/nix.conf
-      chown -R 1000:1000 nix
+      # chown to uid 1000 fails inside Nix's build sandbox (EINVAL: the uid is
+      # not mapped). Grant write access on the store/state dirs instead; uid
+      # 1000 can use a single-user store without owning it.
+      chmod 0777 nix nix/store nix/var nix/var/nix nix/var/nix/db nix/var/nix/profiles nix/var/nix/gcroots
     '';
     config = {
       WorkingDir = "/sandbox";
