@@ -142,6 +142,7 @@
               '';
           home-manager-eval = import ./checks/home-manager-eval.nix {
             inherit pkgs;
+            openshell = o;
             module = self.homeManagerModules.default;
           };
 

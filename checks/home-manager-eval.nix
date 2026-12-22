@@ -1,4 +1,8 @@
-{ pkgs, module }:
+{
+  pkgs,
+  openshell,
+  module,
+}:
 
 # Evaluate the Home Manager module without adding home-manager as a flake
 # input: stub the three HM option namespaces the module writes to. The shipped
@@ -138,6 +142,7 @@ in
 assert lib.all (x: x) (lib.attrValues checks);
 pkgs.runCommand "openshell-nix-hm-eval"
   {
+    nativeBuildInputs = [ pkgs.jq ];
     launcher = launcherFor { };
     noProviderLauncher = launcherFor { policy.providers.opencode-go.enable = false; };
     setup = setupFor { };
@@ -219,16 +224,29 @@ pkgs.runCommand "openshell-nix-hm-eval"
     # mcp.github pre-wires the auth wrapper, the real server binary, and (with
     # a credential file) the github-mcp provider profile, policy and attachment.
     githubPolicy="$(grep -o '/nix/store/[a-z0-9]*-openshell-opencode-policy.yaml' "$githubLauncher/bin/opencode-openshell" | head -1)"
-    grep -q -- 'github-mcp-server/bin/github-mcp-server' "$githubPolicy"
+    grep -Eq 'github-mcp-server[^/]*/bin/github-mcp-server' "$githubPolicy"
     grep -q 'api.github.com' "$githubPolicy"
     grep -q -- '--provider "opencode-go"' "$githubLauncher/bin/opencode-openshell"
     grep -q -- '--provider "github-mcp"' "$githubLauncher/bin/opencode-openshell"
     ! grep -q -- '--provider "github-mcp"' "$githubNoCredLauncher/bin/opencode-openshell"
     grep -q -- '--credential GITHUB_PERSONAL_ACCESS_TOKEN' "$githubSetup/bin/openshell-nix-setup"
-    grep -q 'provider-imported-github-mcp' "$githubSetup/bin/openshell-nix-setup"
+    grep -q 'profile-imported-github-mcp' "$githubSetup/bin/openshell-nix-setup"
     githubProfile="$(grep -o '/nix/store/[a-z0-9]*-openshell-github-mcp.json' "$githubSetup/bin/openshell-nix-setup" | head -1)"
     grep -q 'GITHUB_PERSONAL_ACCESS_TOKEN' "$githubProfile"
     grep -q 'api.github.com' "$githubProfile"
+
+    # Every generated provider profile must use a category the pinned CLI
+    # accepts. `openshell provider profile lint -f` needs a live gateway, so
+    # check categories against the CLI's own source instead.
+    goProfile="$(grep -o '/nix/store/[a-z0-9]*-openshell-opencode-go.json' "$setup/bin/openshell-nix-setup" | head -1)"
+    categoriesFile="$TMPDIR/openshell-categories"
+    sed -n '/fn provider_profile_category_to_yaml/,/^}/p' \
+      ${openshell.src}/crates/openshell-providers/src/profiles.rs \
+      | grep -o '=> "[a-z_]*"' | cut -d'"' -f2 | sort -u > "$categoriesFile"
+    for profile in "$goProfile" "$githubProfile"; do
+      category="$(jq -r '.category' "$profile")"
+      grep -Fxq "$category" "$categoriesFile"
+    done
 
     cp "$resultFile" "$out"
   ''
