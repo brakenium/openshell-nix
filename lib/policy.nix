@@ -192,10 +192,19 @@ rec {
                 protocol = "rest";
                 access = "read-write";
               };
-          paths =
-            p.paths or (if name == "opencode-go" then presets.opencodeInference.paths else [ "/**" ]);
+          paths = p.paths or (if name == "opencode-go" then presets.opencodeInference.paths else [ "/**" ]);
         in
-        map (path: ep ({ inherit (e) host; inherit (e) port; inherit path; } // preset)) paths;
+        map (
+          path:
+          ep (
+            {
+              inherit (e) host;
+              inherit (e) port;
+              inherit path;
+            }
+            // preset
+          )
+        ) paths;
 
       networkPolicies = lib.listToAttrs (concatLists [
         (optional publicRead (lib.nameValuePair "public-read" publicPolicy))

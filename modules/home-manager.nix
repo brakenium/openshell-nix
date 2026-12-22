@@ -21,8 +21,7 @@ let
   githubPkgs = pkgsFor pkgs.system;
   githubMcpAuth = githubMcpAuthFor githubPkgs;
   agentExtras = {
-    extraPackages =
-      lib.optionals cfg.mcp.github.enable [ githubMcpAuth ] ++ cfg.agent.extraPackages;
+    extraPackages = lib.optionals cfg.mcp.github.enable [ githubMcpAuth ] ++ cfg.agent.extraPackages;
     extraBinaries =
       lib.optionals cfg.mcp.github.enable [ (lib.getExe githubPkgs.github-mcp-server) ]
       ++ cfg.agent.extraBinaries;
@@ -188,8 +187,7 @@ let
         lib.filter (p: p != "/nix/store") cfg.policy.filesystemReadOnly
       else
         cfg.policy.filesystemReadOnly;
-    filesystemReadWrite =
-      cfg.policy.filesystemReadWrite ++ lib.optional cfg.agent.nix.enable "/nix";
+    filesystemReadWrite = cfg.policy.filesystemReadWrite ++ lib.optional cfg.agent.nix.enable "/nix";
     providers =
       lib.optionalAttrs provider.enable {
         opencode-go = {
@@ -413,10 +411,7 @@ let
         else
           cfg.credentialEnvFile;
       createArgs =
-        if provider.tokenExchange != null then
-          "--runtime-credentials"
-        else
-          "--credential OPENCODE_API_KEY";
+        if provider.tokenExchange != null then "--runtime-credentials" else "--credential OPENCODE_API_KEY";
       refreshArgs =
         if provider.tokenExchange != null then
           ''
