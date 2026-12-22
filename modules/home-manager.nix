@@ -308,7 +308,8 @@ let
     id = "github-mcp";
     display_name = "GitHub MCP";
     description = "GitHub API access for the sandboxed GitHub MCP server";
-    category = "mcp";
+    # v0.1.12 accepts other/inference/agent/source_control/messaging/data/knowledge.
+    category = "source_control";
     inference_capable = false;
     credentials = [
       {
