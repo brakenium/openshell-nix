@@ -200,6 +200,30 @@
           # The nix-enabled image exercises the customization layer that sets
           # up /nix (where the build-time chown used to fail).
           nix-agent-image = (agentImageFor pkgs { } [ "opencode-go" ] { nix = true; }).image;
+          # The access-token placeholder must reach the baked nix.conf and
+          # rotate the image tag; grepping the config file needs no image
+          # build.
+          github-nix-conf =
+            let
+              nixAgent = agentImageFor pkgs { } [ "opencode-go" ] { nix = true; };
+              githubNixAgent =
+                agentImageFor pkgs { } [ "opencode-go" ]
+                  {
+                    nix = true;
+                    nixAccessTokens = [ "github.com=openshell:resolve:env:GITHUB_PERSONAL_ACCESS_TOKEN" ];
+                  };
+            in
+            pkgs.runCommand "openshell-nix-github-nix-conf"
+              {
+                conf = githubNixAgent.nixConf;
+                plainConf = nixAgent.nixConf;
+              }
+              ''
+                grep -q 'access-tokens = github.com=openshell:resolve:env:GITHUB_PERSONAL_ACCESS_TOKEN' "$conf"
+                ! grep -q 'access-tokens' "$plainConf"
+                test "${nixAgent.imageTag}" != "${githubNixAgent.imageTag}"
+                touch "$out"
+              '';
           inherit (p) sandbox-image;
           inherit (p) supervisor-image;
         }

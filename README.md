@@ -176,7 +176,7 @@ by OpenShell regardless of `allowed_ips`.
 | --- | --- | --- |
 | `extraPackages` | `[]` | Packages copied into the agent image (and onto PATH). Use for stdio MCP servers and other tools the sandbox needs. |
 | `extraBinaries` | `[]` | Absolute in-image executable paths added to the sandbox and provider policies. OpenShell matches `/proc/<pid>/exe`, so name the real binary, not a wrapper. |
-| `nix.enable` | `false` | Install single-user Nix in the agent image: adds `nix` to PATH/policy binaries, writes `/etc/nix/nix.conf` with `nix-command flakes` (`sandbox = false`, no build users), and makes `/nix` read-write instead of `/nix/store` read-only. |
+| `nix.enable` | `false` | Install single-user Nix in the agent image: adds `nix` to PATH/policy binaries, writes `/etc/nix/nix.conf` with `nix-command flakes` (`sandbox = false`, no build users), makes `/nix` read-write instead of `/nix/store` read-only, and opens built-in read-only zones for `github.com`, `codeload.github.com` (the tarball redirect target) and `cache.nixos.org` so flake evaluation can fetch locked inputs and substitutes. |
 
 An HTTP MCP at `https://mcp.example.com/mcp` needs a zone with
 `default = "allow"` and
@@ -185,8 +185,9 @@ path-specific, so it wins L7 config selection). A host resolving to a private
 IP needs its range in `policy.extraAllowedRanges` or `policy.localServices`.
 The launcher uploads the host's opencode config, so MCP server definitions in
 `programs.opencode.settings` come along automatically. Built-in read-only zones
-for `models.opencode.ai` and `registry.npmjs.org` are merged with consumer
-zones; a consumer zone with the same name overrides one.
+for `models.opencode.ai` and `registry.npmjs.org` (always) plus `github.com`,
+`codeload.github.com` and `cache.nixos.org` (with `agent.nix.enable`) are merged
+with consumer zones; a consumer zone with the same name overrides one.
 
 `programs.opencode.openshell.mounts` is an opt-in list of `{source, target,
 readOnly=true}` host bind mounts. **It bypasses upload/download isolation** and
@@ -244,6 +245,20 @@ real credential on matching requests from `github-mcp-server`, just like the
 --credential GITHUB_PERSONAL_ACCESS_TOKEN`. When `credentialEnvFile` is unset,
 the `github-mcp` provider is omitted and `githubMcpAuth` has no token to inject,
 so the MCP server cannot authenticate.
+
+With `agent.nix.enable = true` as well, a third provider profile `github-nix`
+binds the **same** `GITHUB_PERSONAL_ACCESS_TOKEN` to the `nix` binary alone,
+read-only on `github.com` and its `codeload.github.com` tarball redirect target.
+The image's `nix.conf` carries
+`access-tokens = github.com=openshell:resolve:env:GITHUB_PERSONAL_ACCESS_TOKEN`;
+Nix presents that placeholder in its `Authorization` header and the gateway
+rewrites it into the real token, so locked `github:` flake inputs fetch
+authenticated (private repos work, and the shared egress IP's anonymous rate
+limit no longer applies) while the token itself never enters the image or the
+Nix store. Nix reads the placeholder from `nix.conf` rather than an env var,
+and the profiles' `binaries` lists keep the MCP server and Nix from presenting
+each other's binding. Rotation follows the github-mcp flow:
+`openshell provider update github-nix --credential GITHUB_PERSONAL_ACCESS_TOKEN`.
 
 For short-lived keys, set
 `policy.providers.opencode-go.tokenExchange = { tokenEndpoint = ...; clientId =

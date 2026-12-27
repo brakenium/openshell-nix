@@ -63,6 +63,7 @@ let
     credentialEnvFile = "/run/secrets/openshell-opencode.env";
     mcp.github.enable = true;
   };
+  githubNixSettings = githubSettings // { agent.nix.enable = true; };
   dockerToml = tomlFor {
     gateway.computeDriver = "docker";
     mounts = [
@@ -158,7 +159,13 @@ pkgs.runCommand "openshell-nix-hm-eval"
     nixLauncher = launcherFor { agent.nix.enable = true; };
     githubLauncher = launcherFor githubSettings;
     githubNoCredLauncher = launcherFor { mcp.github.enable = true; };
+    githubNixLauncher = launcherFor githubNixSettings;
+    githubNixNoCredLauncher = launcherFor {
+      agent.nix.enable = true;
+      mcp.github.enable = true;
+    };
     githubSetup = setupFor githubSettings;
+    githubNixSetup = setupFor githubNixSettings;
     resultFile = pkgs.writeText "openshell-nix-hm-eval.json" result;
   }
   ''
@@ -211,7 +218,8 @@ pkgs.runCommand "openshell-nix-hm-eval"
     test "$(grep -o -- '--from "[^"]*"' "$launcher/bin/opencode-openshell")" != "$(grep -o -- '--from "[^"]*"' "$extraLauncher/bin/opencode-openshell")"
 
     # Nix is opt-in: it adds the binary to the image/policy, makes /nix
-    # read-write instead of /nix/store read-only, and changes the image tag.
+    # read-write instead of /nix/store read-only, changes the image tag, and
+    # opens read-only zones for flake tarballs and substitutes.
     defaultPolicy="$(grep -o '/nix/store/[a-z0-9]*-openshell-opencode-policy.yaml' "$launcher/bin/opencode-openshell" | head -1)"
     nixPolicy="$(grep -o '/nix/store/[a-z0-9]*-openshell-opencode-policy.yaml' "$nixLauncher/bin/opencode-openshell" | head -1)"
     grep -q '"/nix/store"' "$defaultPolicy"
@@ -219,6 +227,12 @@ pkgs.runCommand "openshell-nix-hm-eval"
     grep -q '"/nix"' "$nixPolicy"
     ! grep -q '"/nix/store"' "$nixPolicy"
     grep -q -- '${pkgs.nix}/bin/nix' "$nixPolicy"
+    grep -q 'github.com' "$nixPolicy"
+    grep -q 'codeload.github.com' "$nixPolicy"
+    grep -q 'cache.nixos.org' "$nixPolicy"
+    ! grep -q 'github.com' "$defaultPolicy"
+    ! grep -q 'codeload.github.com' "$defaultPolicy"
+    ! grep -q 'cache.nixos.org' "$defaultPolicy"
     test "$(grep -o -- '--from "[^"]*"' "$launcher/bin/opencode-openshell")" != "$(grep -o -- '--from "[^"]*"' "$nixLauncher/bin/opencode-openshell")"
 
     # mcp.github pre-wires the auth wrapper, the real server binary, and (with
@@ -235,6 +249,22 @@ pkgs.runCommand "openshell-nix-hm-eval"
     grep -q 'GITHUB_PERSONAL_ACCESS_TOKEN' "$githubProfile"
     grep -q 'api.github.com' "$githubProfile"
 
+    # With Nix enabled too, the same GitHub credential is bound to the nix
+    # binary alone, read-only, on the flake-tarball hosts; no Nix or no
+    # credential file means no github-nix provider at all.
+    grep -q -- '--provider "github-nix"' "$githubNixLauncher/bin/opencode-openshell"
+    ! grep -q -- '--provider "github-nix"' "$githubLauncher/bin/opencode-openshell"
+    ! grep -q -- '--provider "github-nix"' "$githubNixNoCredLauncher/bin/opencode-openshell"
+    ! grep -q -- '--provider "github-nix"' "$nixLauncher/bin/opencode-openshell"
+    grep -q 'profile-imported-github-nix' "$githubNixSetup/bin/openshell-nix-setup"
+    githubNixProfile="$(grep -o '/nix/store/[a-z0-9]*-openshell-github-nix.json' "$githubNixSetup/bin/openshell-nix-setup" | head -1)"
+    grep -q 'GITHUB_PERSONAL_ACCESS_TOKEN' "$githubNixProfile"
+    grep -q '"access":"read-only"' "$githubNixProfile"
+    grep -q 'github.com' "$githubNixProfile"
+    grep -q 'codeload.github.com' "$githubNixProfile"
+    grep -q -- '${pkgs.nix}/bin/nix' "$githubNixProfile"
+    ! grep -q 'github-mcp-server' "$githubNixProfile"
+
     # Every generated provider profile must use a category the pinned CLI
     # accepts. `openshell provider profile lint -f` needs a live gateway, so
     # check categories against the CLI's own source instead.
@@ -243,7 +273,7 @@ pkgs.runCommand "openshell-nix-hm-eval"
     sed -n '/fn provider_profile_category_to_yaml/,/^}/p' \
       ${openshell.src}/crates/openshell-providers/src/profiles.rs \
       | grep -o '=> "[a-z_]*"' | cut -d'"' -f2 | sort -u > "$categoriesFile"
-    for profile in "$goProfile" "$githubProfile"; do
+    for profile in "$goProfile" "$githubProfile" "$githubNixProfile"; do
       category="$(jq -r '.category' "$profile")"
       grep -Fxq "$category" "$categoriesFile"
     done

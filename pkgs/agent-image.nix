@@ -18,10 +18,14 @@ let
   contents = [ agent.package ] ++ agent.tools ++ agent.baseTools;
   # The tag must change with the image contents: the setup script only loads
   # images whose tag is missing, and a stable tag would keep serving a stale
-  # agent image after a nixpkgs/package upgrade.
+  # agent image after a nixpkgs/package upgrade. The baked nix.conf counts as
+  # contents (its store path is content-addressed), so access-token changes
+  # reload the image too.
   imageTag = "${openshell.version}-${
     builtins.substring 0 12 (
-      builtins.hashString "sha256" (lib.concatStringsSep ":" (map builtins.toString contents))
+      builtins.hashString "sha256" (
+        lib.concatStringsSep ":" (map builtins.toString (contents ++ lib.optionals nixEnable [ nixConf ]))
+      )
     )
   }";
   imageRef = "${imageName}:${imageTag}";
@@ -44,11 +48,17 @@ let
   };
 
   nixEnable = agent.nixEnable or false;
-  nixConf = pkgs.writeText "nix.conf" ''
-    experimental-features = nix-command flakes
-    sandbox = false
-    build-users-group =
-  '';
+  # The agent's access-token lines are OpenShell provider placeholders: the
+  # gateway rewrites them for the presenting binary on the profile's
+  # endpoints, so the image never contains a real secret.
+  nixConf = pkgs.writeText "nix.conf" (
+    ''
+      experimental-features = nix-command flakes
+      sandbox = false
+      build-users-group =
+    ''
+    + lib.concatMapStrings (t: "access-tokens = ${t}\n") (agent.nixAccessTokens or [ ])
+  );
 
   image = pkgs.dockerTools.buildLayeredImage {
     name = imageName;
@@ -267,6 +277,7 @@ in
     imageName
     imageTag
     imageRef
+    nixConf
     policyFile
     policySettings
     launcher

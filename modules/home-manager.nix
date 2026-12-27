@@ -26,6 +26,11 @@ let
       lib.optionals cfg.mcp.github.enable [ (lib.getExe githubPkgs.github-mcp-server) ]
       ++ cfg.agent.extraBinaries;
     nix = cfg.agent.nix.enable;
+    # Baked into the image nix.conf as `access-tokens` lines: the gateway
+    # resolves this placeholder for the nix binary via githubNixProfile.
+    nixAccessTokens = lib.optionals githubNixEnabled [
+      "github.com=openshell:resolve:env:GITHUB_PERSONAL_ACCESS_TOKEN"
+    ];
   };
   agent = agentFor agentPkgs agentExtras;
 
@@ -134,6 +139,9 @@ let
   # Built-in read-only allowances for opencode's model catalog and plugin
   # install (%2F scoped-package paths). Consumers add or override zones via
   # `policy.zones`; internal merging keeps these when consumer zones are set.
+  # `agent.nix.enable` adds the hosts flake evaluation needs: github.com
+  # tarballs (which 302-redirect to codeload.github.com) and cache.nixos.org
+  # substitutes.
   defaultZones = {
     "models-opencode" = {
       host = "models.opencode.ai";
@@ -143,6 +151,28 @@ let
     };
     "npm-registry" = {
       host = "registry.npmjs.org";
+      port = 443;
+      default = "allow";
+      exceptions = { };
+    };
+  }
+  # Nix egress is opt-in with the Nix agent itself, so non-Nix consumers keep
+  # the default-deny posture; write-style git exceptions stay opt-in.
+  // lib.optionalAttrs cfg.agent.nix.enable {
+    "nix-github" = {
+      host = "github.com";
+      port = 443;
+      default = "allow";
+      exceptions = { };
+    };
+    "nix-codeload" = {
+      host = "codeload.github.com";
+      port = 443;
+      default = "allow";
+      exceptions = { };
+    };
+    "nix-cache" = {
+      host = "cache.nixos.org";
       port = 443;
       default = "allow";
       exceptions = { };
@@ -175,6 +205,11 @@ let
   # The GitHub provider needs a credential file: github-mcp-server-auth only
   # accepts the injected token, so without one the MCP server cannot authenticate.
   githubProviderEnabled = cfg.mcp.github.enable && cfg.credentialEnvFile != null;
+
+  # With Nix in the sandbox, the same credential is also bound to the nix
+  # binary for github: flake-input tarball fetches: github.com plus its
+  # codeload.github.com redirect target. See githubNixProfile below.
+  githubNixEnabled = cfg.agent.nix.enable && githubProviderEnabled;
 
   policySettings = {
     mode = cfg.policy.mode;
@@ -211,7 +246,8 @@ let
   # end to end (no profile, no provider create, no attach).
   providerNames =
     lib.optionals provider.enable [ "opencode-go" ]
-    ++ lib.optionals githubProviderEnabled [ "github-mcp" ];
+    ++ lib.optionals githubProviderEnabled [ "github-mcp" ]
+    ++ lib.optionals githubNixEnabled [ "github-nix" ];
 
   agentImage = agentImageFor agentPkgs policySettings providerNames agentExtras;
   allowedIps = policy.allowedIpsFor { inherit (policySettings) extraAllowedRanges localServices; };
@@ -337,6 +373,57 @@ let
   };
   githubProfileFile = pkgs.writeText "openshell-github-mcp.json" (builtins.toJSON githubProfile);
 
+  # Same GitHub credential, different presenter: Nix reads the placeholder
+  # from the baked nix.conf `access-tokens` line instead of an env var, and
+  # the binding stays read-only and limited to the flake-tarball hosts, so
+  # neither the MCP server nor Nix can act as the other.
+  githubNixProfile = {
+    id = "github-nix";
+    display_name = "GitHub Nix";
+    description = "GitHub tarball access for Nix flake inputs";
+    category = "source_control";
+    inference_capable = false;
+    credentials = [
+      {
+        name = "access_token";
+        description = "GitHub personal access token";
+        env_vars = [ "GITHUB_PERSONAL_ACCESS_TOKEN" ];
+        required = true;
+        auth_style = "bearer";
+        header_name = "authorization";
+      }
+    ];
+    discovery.credentials = [ "access_token" ];
+    # github.com serves /OWNER/REPO/archive/<rev>.tar.gz and 302-redirects to
+    # codeload.github.com; both hosts stay bound so the rewrite survives the
+    # redirect even when curl does not re-send the Authorization header.
+    endpoints = [
+      {
+        host = "github.com";
+        port = 443;
+        path = "/**";
+        protocol = "rest";
+        access = "read-only";
+        enforcement = cfg.policy.mode;
+        allowed_ips = allowedIps;
+        allow_encoded_slash = true;
+      }
+      {
+        host = "codeload.github.com";
+        port = 443;
+        path = "/**";
+        protocol = "rest";
+        access = "read-only";
+        enforcement = cfg.policy.mode;
+        allowed_ips = allowedIps;
+        allow_encoded_slash = true;
+      }
+    ];
+    # Only the nix binary may present the placeholder token.
+    binaries = [ (lib.getExe pkgs.nix) ];
+  };
+  githubNixProfileFile = pkgs.writeText "openshell-github-nix.json" (builtins.toJSON githubNixProfile);
+
   # Keep the implicit IPv4-only deny explicit: while IPv6 DNS egress is
   # disabled, an operator-injected IPv6 CIDR must fail the build rather than
   # silently opening v6. lib/policy.nix stays generic for IPv6 consumers.
@@ -430,6 +517,15 @@ let
       profileFile = githubProfileFile;
       profileMarker = "profile-imported-github-mcp";
       providerMarker = "provider-created-github-mcp";
+      secretFile = cfg.credentialEnvFile;
+      createArgs = "--credential GITHUB_PERSONAL_ACCESS_TOKEN";
+      refreshArgs = "";
+    }
+    ++ lib.optional githubNixEnabled {
+      name = "github-nix";
+      profileFile = githubNixProfileFile;
+      profileMarker = "profile-imported-github-nix";
+      providerMarker = "provider-created-github-nix";
       secretFile = cfg.credentialEnvFile;
       createArgs = "--credential GITHUB_PERSONAL_ACCESS_TOKEN";
       refreshArgs = "";
@@ -636,7 +732,10 @@ in
         '';
       };
       nix.enable = lib.mkEnableOption (
-        "single-user Nix in the agent image (nix on PATH, /etc/nix/nix.conf with flakes, writable /nix)"
+        "single-user Nix in the agent image (nix on PATH, /etc/nix/nix.conf with flakes, writable /nix), "
+        + "plus built-in read-only zones for github.com, codeload.github.com and cache.nixos.org so flake "
+        + "evaluation can fetch locked inputs and substitutes; with mcp.github enabled and a credential "
+        + "file, Nix's github.com tarball fetches are authenticated with the same GitHub token"
       );
     };
 

@@ -3,6 +3,7 @@
   extraPackages ? [ ],
   extraBinaries ? [ ],
   nix ? false,
+  nixAccessTokens ? [ ],
 }:
 
 # Generic agent interface consumed by pkgs/agent-image.nix and the HM module.
@@ -13,6 +14,8 @@
 # OpenShell matches /proc/<pid>/exe, so both paths must be allowed.
 let
   inherit (pkgs) lib;
+  # Renamed so the rec attrset below can expose it under the same name.
+  tokens = nixAccessTokens;
 in
 rec {
   name = "opencode";
@@ -44,6 +47,10 @@ rec {
   # Exposed so agent-image can add the single-user config/state dirs without
   # a second option.
   nixEnable = nix;
+  # `access-tokens` lines for the image nix.conf. OpenShell provider
+  # placeholders (openshell:resolve:env:VAR) are valid here: the gateway
+  # rewrites them per binary+endpoint, so no secret is baked in.
+  nixAccessTokens = tokens;
 
   # Location in the *host* home, uploaded into the sandbox by the launcher.
   # auth.json is deliberately absent from the image: OPENCODE_API_KEY arrives
