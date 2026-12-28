@@ -21,9 +21,15 @@ let
   githubPkgs = pkgsFor pkgs.system;
   githubMcpAuth = githubMcpAuthFor githubPkgs;
   agentExtras = {
-    extraPackages = lib.optionals cfg.mcp.github.enable [ githubMcpAuth ] ++ cfg.agent.extraPackages;
+    extraPackages =
+      lib.optionals cfg.mcp.github.enable [ githubMcpAuth ]
+      ++ lib.optionals cfg.mcp.nix.enable [ cfg.mcp.nix.package ]
+      ++ lib.optionals cfg.mcp.opentofu.enable [ cfg.mcp.opentofu.package ]
+      ++ cfg.agent.extraPackages;
     extraBinaries =
       lib.optionals cfg.mcp.github.enable [ (lib.getExe githubPkgs.github-mcp-server) ]
+      ++ lib.optionals cfg.mcp.nix.enable [ (lib.getExe cfg.mcp.nix.package) ]
+      ++ lib.optionals cfg.mcp.opentofu.enable [ (lib.getExe cfg.mcp.opentofu.package) ]
       ++ cfg.agent.extraBinaries;
     nix = cfg.agent.nix.enable;
     # Baked into the image nix.conf as `access-tokens` lines: the gateway
@@ -33,6 +39,25 @@ let
     ];
   };
   agent = agentFor agentPkgs agentExtras;
+
+  # mcp-nixos from this flake's nixpkgs input tracks the upstream fastmcp
+  # breakage: fastmcp 3.4.7 fails its own test suite, which breaks the
+  # mcp-nixos build (nixpkgs#607352; fix tracked in nixpkgs#563493). Same
+  # detection as nixconfig's user/apps/mcp.nix pin: the default stays the
+  # unstable package either way, but a warning points consumers overriding
+  # mcp.nix.package at the breakage while it lasts. Evaluation never fails
+  # on this.
+  nixpkgsFastmcp = flakePkgs.python3Packages.fastmcp;
+  mcpNixFixedUpstream =
+    lib.versionAtLeast nixpkgsFastmcp.version "4"
+    || builtins.elem "test_storage_data_structure" (nixpkgsFastmcp.disabledTests or [ ]);
+  mcpNixDefault =
+    if mcpNixFixedUpstream then
+      flakePkgs.mcp-nixos
+    else
+      lib.warn
+        "openshell-nix: the mcp.nix default package (mcp-nixos from this flake's nixpkgs input) is currently broken upstream: fastmcp 3.4.7 fails its own test suite, which breaks the mcp-nixos build (nixpkgs#607352; fix tracked in nixpkgs#563493). Override programs.opencode.openshell.mcp.nix.package with a known-good build, e.g. mcp-nixos from a stable nixpkgs."
+        flakePkgs.mcp-nixos;
 
   str = lib.types.str;
   bool = lib.types.bool;
@@ -141,42 +166,59 @@ let
   # `policy.zones`; internal merging keeps these when consumer zones are set.
   # `agent.nix.enable` adds the hosts flake evaluation needs: github.com
   # tarballs (which 302-redirect to codeload.github.com) and cache.nixos.org
-  # substitutes.
+  # substitutes, the cache shared with `mcp.nix.enable` (mcp-nixos's NixHub
+  # tool checks binary-cache presence via cache.nixos.org narinfo requests).
+  # `mcp.nix.enable` / `mcp.opentofu.enable` add read-only zones for their
+  # fixed upstream API hosts only while the matching server is on; the
+  # search.nixos.org zone carries a write exception for the Elasticsearch
+  # backend paths mcp-nixos POSTs to (`/_search`, `/_count`).
+  allowZone = host: {
+    inherit host;
+    port = 443;
+    default = "allow";
+    exceptions = { };
+  };
+
   defaultZones = {
-    "models-opencode" = {
-      host = "models.opencode.ai";
-      port = 443;
-      default = "allow";
-      exceptions = { };
-    };
-    "npm-registry" = {
-      host = "registry.npmjs.org";
-      port = 443;
-      default = "allow";
-      exceptions = { };
-    };
+    "models-opencode" = allowZone "models.opencode.ai";
+    "npm-registry" = allowZone "registry.npmjs.org";
   }
   # Nix egress is opt-in with the Nix agent itself, so non-Nix consumers keep
   # the default-deny posture; write-style git exceptions stay opt-in.
   // lib.optionalAttrs cfg.agent.nix.enable {
-    "nix-github" = {
-      host = "github.com";
+    "nix-github" = allowZone "github.com";
+    "nix-codeload" = allowZone "codeload.github.com";
+  }
+  # Both Nix users need the binary cache: the agent's Nix for substitutes,
+  # mcp-nixos for its NixHub binary-cache status tool.
+  // lib.optionalAttrs (cfg.agent.nix.enable || cfg.mcp.nix.enable) {
+    "nix-cache" = allowZone "cache.nixos.org";
+  }
+  # mcp-nixos uses plain GET/HEAD for these hosts except the search.nixos.org
+  # backend, where stats and flake search POST to Elasticsearch endpoints.
+  // lib.optionalAttrs cfg.mcp.nix.enable {
+    "nix-search" = {
+      host = "search.nixos.org";
       port = 443;
       default = "allow";
-      exceptions = { };
+      exceptions = {
+        search-backend = {
+          path = "/backend/**";
+          access = "read-write";
+        };
+      };
     };
-    "nix-codeload" = {
-      host = "codeload.github.com";
-      port = 443;
-      default = "allow";
-      exceptions = { };
-    };
-    "nix-cache" = {
-      host = "cache.nixos.org";
-      port = 443;
-      default = "allow";
-      exceptions = { };
-    };
+    "nix-community" = allowZone "nix-community.github.io";
+    "nix-darwin" = allowZone "nix-darwin.github.io";
+    "flakehub" = allowZone "api.flakehub.com";
+    "nvf" = allowZone "nvf.notashelf.dev";
+    "nixos-wiki" = allowZone "wiki.nixos.org";
+    "nix-dev" = allowZone "nix.dev";
+    "noogle" = allowZone "noogle.dev";
+    "devbox-search" = allowZone "search.devbox.sh";
+  }
+  // lib.optionalAttrs cfg.mcp.opentofu.enable {
+    "opentofu-registry" = allowZone "api.opentofu.org";
   };
 
   # HM submodule values are plain attrsets, but `null` defaults must be
@@ -742,6 +784,26 @@ in
     mcp.github.enable = lib.mkEnableOption (
       "pre-wired GitHub MCP server (githubMcpAuth in the agent image, a programs.mcp entry, and a github-mcp provider when credentialEnvFile is set)"
     );
+    mcp.nix = {
+      enable = lib.mkEnableOption (
+        "pre-wired Nix MCP server (mcp-nixos in the agent image, a programs.mcp entry, and read-only zones for its API hosts)"
+      );
+      package = lib.mkOption {
+        type = lib.types.package;
+        default = mcpNixDefault;
+        description = "mcp-nixos package; override to pin a different version. The nixpkgs-unstable default emits an evaluation warning while the upstream fastmcp breakage (nixpkgs#607352) leaves that build broken.";
+      };
+    };
+    mcp.opentofu = {
+      enable = lib.mkEnableOption (
+        "pre-wired OpenTofu MCP server (opentofu-mcp-server in the agent image, a programs.mcp entry, and a read-only zone for api.opentofu.org)"
+      );
+      package = lib.mkOption {
+        type = lib.types.package;
+        default = flakePkgs.opentofu-mcp-server;
+        description = "opentofu-mcp-server package; override to pin a different version.";
+      };
+    };
 
     gateway = {
       bindAddress = lib.mkOption {
@@ -939,12 +1001,25 @@ in
     # provider-config fetch cannot fall back to a free (policy-denied) model.
     programs.opencode.settings.model = lib.mkDefault "opencode-go/deepseek-v4.1-flash";
 
-    programs.mcp = lib.mkIf cfg.mcp.github.enable {
+    programs.mcp = lib.mkIf (cfg.mcp.github.enable || cfg.mcp.nix.enable || cfg.mcp.opentofu.enable) {
       enable = true;
-      servers.github = {
-        command = lib.getExe githubMcpAuth;
-        args = [ "stdio" ];
-      };
+      servers =
+        lib.optionalAttrs cfg.mcp.github.enable {
+          github = {
+            command = lib.getExe githubMcpAuth;
+            args = [ "stdio" ];
+          };
+        }
+        // lib.optionalAttrs cfg.mcp.nix.enable {
+          nix = {
+            command = lib.getExe cfg.mcp.nix.package;
+          };
+        }
+        // lib.optionalAttrs cfg.mcp.opentofu.enable {
+          opentofu = {
+            command = lib.getExe cfg.mcp.opentofu.package;
+          };
+        };
     };
 
     home.packages = [

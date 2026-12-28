@@ -39,6 +39,23 @@ Licensed GPL-3.0 (see [LICENSE](LICENSE)).
   image/policy, registers the server in `programs.mcp.servers.github`, and
   (when `credentialEnvFile` is set) wires a `github-mcp` OpenShell provider so
   the token is bound by the gateway rather than exposed in the sandbox.
+- Optional pre-wired Nix MCP: `programs.opencode.openshell.mcp.nix.enable = true`
+  adds `mcp-nixos` to the agent image/policy, registers it in
+  `programs.mcp.servers.nix`, and opens read-only zones for its API hosts
+  (`search.nixos.org`, `nix-community.github.io`, `nix-darwin.github.io`,
+  `api.flakehub.com`, `nvf.notashelf.dev`, `wiki.nixos.org`, `nix.dev`,
+  `noogle.dev`, `search.devbox.sh`, plus `cache.nixos.org`, shared with
+  `agent.nix.enable`, for the NixHub binary-cache status tool). The
+  `search.nixos.org` zone carries a write exception for `/backend/**`:
+  stats and flake search POST to Elasticsearch `/_search`/`/_count`.
+  No credentials are needed; override `mcp.nix.package` to pin another
+  build — the nixpkgs-unstable default emits an evaluation warning while
+  the upstream fastmcp breakage (nixpkgs#607352) leaves it unreliable.
+- Optional pre-wired OpenTofu MCP: `programs.opencode.openshell.mcp.opentofu.enable = true`
+  adds `opentofu-mcp-server` to the agent image/policy, registers it in
+  `programs.mcp.servers.opentofu`, and opens a read-only zone for
+  `api.opentofu.org`. No credentials are needed; override
+  `mcp.opentofu.package` to pin another build.
 - NixOS module (optional, root-only): Podman (rootless by default) or Docker,
   subuid/subgid ranges, `loginctl enable-linger`.
 
@@ -185,9 +202,11 @@ path-specific, so it wins L7 config selection). A host resolving to a private
 IP needs its range in `policy.extraAllowedRanges` or `policy.localServices`.
 The launcher uploads the host's opencode config, so MCP server definitions in
 `programs.opencode.settings` come along automatically. Built-in read-only zones
-for `models.opencode.ai` and `registry.npmjs.org` (always) plus `github.com`,
-`codeload.github.com` and `cache.nixos.org` (with `agent.nix.enable`) are merged
-with consumer zones; a consumer zone with the same name overrides one.
+for `models.opencode.ai` and `registry.npmjs.org` (always), `github.com` and
+`codeload.github.com` (with `agent.nix.enable`), `cache.nixos.org` (with
+`agent.nix.enable` or `mcp.nix.enable`), and the API hosts of enabled
+`mcp.nix`/`mcp.opentofu` servers are merged with consumer zones; a consumer
+zone with the same name overrides one.
 
 `programs.opencode.openshell.mounts` is an opt-in list of `{source, target,
 readOnly=true}` host bind mounts. **It bypasses upload/download isolation** and
@@ -259,6 +278,14 @@ Nix store. Nix reads the placeholder from `nix.conf` rather than an env var,
 and the profiles' `binaries` lists keep the MCP server and Nix from presenting
 each other's binding. Rotation follows the github-mcp flow:
 `openshell provider update github-nix --credential GITHUB_PERSONAL_ACCESS_TOKEN`.
+
+`mcp.nix` and `mcp.opentofu` are credential-less and add no provider: enabling
+them only adds the server package/binary to the image and policy, registers it
+under `programs.mcp.servers.{nix,opentofu}`, and opens read-only zones for its
+fixed API hosts. `mcp.nix` also shares the `cache.nixos.org` zone with
+`agent.nix.enable` (NixHub narinfo checks) and needs the write exception on
+`search.nixos.org`'s `/backend/**` for the Elasticsearch endpoints its stats
+and flake-search tools use.
 
 For short-lived keys, set
 `policy.providers.opencode-go.tokenExchange = { tokenEndpoint = ...; clientId =
@@ -376,7 +403,15 @@ the gateway skips cert generation.
   `programs.opencode.openshell.mcp.github.enable = true` to include
   it and the `github-mcp-server` binary in the agent image/policy, register it
   under `programs.mcp.servers.github`, and wire the `github-mcp` provider when
-  `credentialEnvFile` is set.
+  `credentialEnvFile` is set. Set
+  `programs.opencode.openshell.mcp.nix.enable = true` or
+  `mcp.opentofu.enable = true` to include `mcp-nixos` or
+  `opentofu-mcp-server` in the agent image/policy, register it under
+  `programs.mcp.servers.{nix,opentofu}`, and open read-only zones for its API
+  hosts; neither needs credentials, and `mcp.nix.package` /
+  `mcp.opentofu.package` override the package (the `mcp.nix` unstable default
+  warns at evaluation while nixpkgs#607352 is unfixed; pin it to a
+  stable-channel build until then).
 - The agent interface is generic (`agents/opencode.nix` supplies bin, config/auth
   locations, tool list); adding another agent means another `agents/*.nix` and
   wiring, no changes to the policy builder.

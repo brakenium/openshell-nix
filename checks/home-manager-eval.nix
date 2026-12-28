@@ -64,6 +64,12 @@ let
     mcp.github.enable = true;
   };
   githubNixSettings = githubSettings // { agent.nix.enable = true; };
+  mcpNixSettings = { mcp.nix.enable = true; };
+  mcpOpenTofuSettings = { mcp.opentofu.enable = true; };
+  mcpBothSettings = {
+    mcp.nix.enable = true;
+    mcp.opentofu.enable = true;
+  };
   dockerToml = tomlFor {
     gateway.computeDriver = "docker";
     mounts = [
@@ -122,6 +128,49 @@ let
       mcp.enable
       && lib.hasSuffix "/bin/github-mcp-server-auth" mcp.servers.github.command
       && mcp.servers.github.args == [ "stdio" ];
+    mcpNixDisabled = !(lib.hasAttr "nix" ((configFor { }).programs.mcp.servers or { }));
+    mcpOpenTofuDisabled = !(lib.hasAttr "opentofu" ((configFor { }).programs.mcp.servers or { }));
+    mcpNixPrograms =
+      let
+        mcp = (configFor mcpNixSettings).programs.mcp;
+      in
+      mcp.enable
+      && lib.hasSuffix "/bin/mcp-nixos" mcp.servers.nix.command
+      && (mcp.servers.nix.args or [ ]) == [ ];
+    mcpOpenTofuPrograms =
+      let
+        mcp = (configFor mcpOpenTofuSettings).programs.mcp;
+      in
+      mcp.enable
+      && lib.hasSuffix "/bin/opentofu-mcp-server" mcp.servers.opentofu.command
+      && (mcp.servers.opentofu.args or [ ]) == [ ];
+    bothMcpPrograms =
+      let
+        mcp = (configFor mcpBothSettings).programs.mcp;
+      in
+      mcp.enable
+      && lib.hasAttr "nix" mcp.servers
+      && lib.hasAttr "opentofu" mcp.servers;
+    mcpNixPackageOverride =
+      let
+        mcp = (configFor {
+          mcp.nix.enable = true;
+          mcp.nix.package = pkgs.curl;
+        }).programs.mcp;
+      in
+      mcp.servers.nix.command == lib.getExe pkgs.curl;
+    mcpOpenTofuPackageOverride =
+      let
+        mcp = (configFor {
+          mcp.opentofu.enable = true;
+          mcp.opentofu.package = pkgs.jq;
+        }).programs.mcp;
+      in
+      mcp.servers.opentofu.command == lib.getExe pkgs.jq;
+    # The canary-wrapped default still resolves to the same package: lib.warn
+    # preserves the value, so the eval-time warning never changes behavior.
+    mcpNixDefaultPackage =
+      (configFor mcpNixSettings).programs.mcp.servers.nix.command == lib.getExe pkgs.mcp-nixos;
     # Gateway wanted by default.target plus After=default.target on the gateway
     # created a boot ordering cycle with the setup unit (After=gateway).
     gatewayNoAfterDefault =
@@ -166,6 +215,17 @@ pkgs.runCommand "openshell-nix-hm-eval"
     };
     githubSetup = setupFor githubSettings;
     githubNixSetup = setupFor githubNixSettings;
+    mcpNixLauncher = launcherFor mcpNixSettings;
+    mcpOpenTofuLauncher = launcherFor mcpOpenTofuSettings;
+    bothMcpLauncher = launcherFor mcpBothSettings;
+    mcpNixOverrideLauncher = launcherFor {
+      mcp.nix.enable = true;
+      mcp.nix.package = pkgs.curl;
+    };
+    mcpOpenTofuOverrideLauncher = launcherFor {
+      mcp.opentofu.enable = true;
+      mcp.opentofu.package = pkgs.jq;
+    };
     resultFile = pkgs.writeText "openshell-nix-hm-eval.json" result;
   }
   ''
@@ -264,6 +324,54 @@ pkgs.runCommand "openshell-nix-hm-eval"
     grep -q 'codeload.github.com' "$githubNixProfile"
     grep -q -- '${pkgs.nix}/bin/nix' "$githubNixProfile"
     ! grep -q 'github-mcp-server' "$githubNixProfile"
+
+    # mcp.nix / mcp.opentofu add their binary, fixed read-only zones (plus
+    # the cache.nixos.org zone shared with agent.nix.enable and the
+    # search.nixos.org backend write exception), and package override
+    # independently; OpenTofu egress is not tied to agent.nix.enable and
+    # neither leaks into the other's policy.
+    mcpNixPolicy="$(grep -o '/nix/store/[a-z0-9]*-openshell-opencode-policy.yaml' "$mcpNixLauncher/bin/opencode-openshell" | head -1)"
+    grep -Eq 'mcp-nixos[^/]*/bin/mcp-nixos' "$mcpNixPolicy"
+    for host in \
+      search.nixos.org \
+      nix-community.github.io \
+      nix-darwin.github.io \
+      api.flakehub.com \
+      nvf.notashelf.dev \
+      wiki.nixos.org \
+      nix.dev \
+      noogle.dev \
+      search.devbox.sh; do
+      grep -q "$host" "$mcpNixPolicy"
+    done
+    ! grep -q 'api.opentofu.org' "$mcpNixPolicy"
+    # Shared with agent.nix.enable, and the search backend carries a write
+    # exception for mcp-nixos's Elasticsearch POSTs.
+    grep -q 'cache.nixos.org' "$mcpNixPolicy"
+    grep -Fq '/backend/**' "$mcpNixPolicy"
+    ! grep -q 'search.nixos.org' "$defaultPolicy"
+    ! grep -q 'api.opentofu.org' "$defaultPolicy"
+    ! grep -q 'search.nixos.org' "$nixPolicy"
+    ! grep -q 'api.opentofu.org' "$nixPolicy"
+    test "$(grep -o -- '--from "[^"]*"' "$launcher/bin/opencode-openshell")" != "$(grep -o -- '--from "[^"]*"' "$mcpNixLauncher/bin/opencode-openshell")"
+
+    mcpOpenTofuPolicy="$(grep -o '/nix/store/[a-z0-9]*-openshell-opencode-policy.yaml' "$mcpOpenTofuLauncher/bin/opencode-openshell" | head -1)"
+    grep -Eq 'opentofu-mcp-server[^/]*/bin/opentofu-mcp-server' "$mcpOpenTofuPolicy"
+    grep -q 'api.opentofu.org' "$mcpOpenTofuPolicy"
+    ! grep -q 'search.nixos.org' "$mcpOpenTofuPolicy"
+    ! grep -q 'cache.nixos.org' "$mcpOpenTofuPolicy"
+    test "$(grep -o -- '--from "[^"]*"' "$launcher/bin/opencode-openshell")" != "$(grep -o -- '--from "[^"]*"' "$mcpOpenTofuLauncher/bin/opencode-openshell")"
+
+    bothMcpPolicy="$(grep -o '/nix/store/[a-z0-9]*-openshell-opencode-policy.yaml' "$bothMcpLauncher/bin/opencode-openshell" | head -1)"
+    grep -q 'search.nixos.org' "$bothMcpPolicy"
+    grep -q 'api.opentofu.org' "$bothMcpPolicy"
+
+    mcpNixOverridePolicy="$(grep -o '/nix/store/[a-z0-9]*-openshell-opencode-policy.yaml' "$mcpNixOverrideLauncher/bin/opencode-openshell" | head -1)"
+    grep -q '${pkgs.curl}/bin/curl' "$mcpNixOverridePolicy"
+    ! grep -Eq 'mcp-nixos[^/]*/bin/mcp-nixos' "$mcpNixOverridePolicy"
+    mcpOpenTofuOverridePolicy="$(grep -o '/nix/store/[a-z0-9]*-openshell-opencode-policy.yaml' "$mcpOpenTofuOverrideLauncher/bin/opencode-openshell" | head -1)"
+    grep -q '${pkgs.jq}/bin/jq' "$mcpOpenTofuOverridePolicy"
+    ! grep -Eq 'opentofu-mcp-server[^/]*/bin/opentofu-mcp-server' "$mcpOpenTofuOverridePolicy"
 
     # Every generated provider profile must use a category the pinned CLI
     # accepts. `openshell provider profile lint -f` needs a live gateway, so
