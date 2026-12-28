@@ -375,8 +375,9 @@ the gateway skips cert generation.
 - Provider paths `/inference/go/**` and `/zen/go/**` come from opencode 2.5.1's
   documented Go endpoints, not a live sandbox trace. Override with
   `policy.providers.opencode-go.paths` once verified, and narrow them then. The
-  agent image uses this flake's own unstable nixpkgs input for `opencode`
-  (2.5.1), since the host Home Manager channel may ship an older build.
+  agent image packages come from this flake's `nixpkgs` input; consumers can
+  pin it with `inputs.openshell-nix.inputs.nixpkgs.follows` rather than relying
+  on the host Home Manager channel.
 - Nonfatal: opencode's websocket upgrade on `opencode.ai:443` is denied (REST
   endpoints reject `Upgrade`) and it falls back to HTTP; the rtk plugin hook is
   absent in opencode 2.5.1.

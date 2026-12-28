@@ -15,11 +15,11 @@
 let
   cfg = config.programs.opencode.openshell;
   openshell = openshellFor pkgs;
-  # The agent image uses this flake's own nixpkgs input for opencode, so it
-  # matches the upstream OpenShell integrations regardless of the host channel.
-  agentPkgs = pkgs.extend (_: _: { inherit (pkgsFor pkgs.system) opencode; });
-  githubPkgs = pkgsFor pkgs.system;
-  githubMcpAuth = githubMcpAuthFor githubPkgs;
+  # Everything inside the agent image uses this flake's nixpkgs input, which
+  # consumers can pin via `inputs.openshell-nix.inputs.nixpkgs.follows`.
+  flakePkgs = pkgsFor pkgs.system;
+  agentPkgs = flakePkgs;
+  githubMcpAuth = githubMcpAuthFor flakePkgs;
   agentExtras = {
     extraPackages =
       lib.optionals cfg.mcp.github.enable [ githubMcpAuth ]
@@ -27,7 +27,7 @@ let
       ++ lib.optionals cfg.mcp.opentofu.enable [ cfg.mcp.opentofu.package ]
       ++ cfg.agent.extraPackages;
     extraBinaries =
-      lib.optionals cfg.mcp.github.enable [ (lib.getExe githubPkgs.github-mcp-server) ]
+      lib.optionals cfg.mcp.github.enable [ (lib.getExe flakePkgs.github-mcp-server) ]
       ++ lib.optionals cfg.mcp.nix.enable [ (lib.getExe cfg.mcp.nix.package) ]
       ++ lib.optionals cfg.mcp.opentofu.enable [ (lib.getExe cfg.mcp.opentofu.package) ]
       ++ cfg.agent.extraBinaries;
@@ -411,7 +411,7 @@ let
       }
     ];
     # Only the real MCP server binary may present the placeholder token.
-    binaries = [ (lib.getExe githubPkgs.github-mcp-server) ];
+    binaries = [ (lib.getExe flakePkgs.github-mcp-server) ];
   };
   githubProfileFile = pkgs.writeText "openshell-github-mcp.json" (builtins.toJSON githubProfile);
 
@@ -462,7 +462,7 @@ let
       }
     ];
     # Only the nix binary may present the placeholder token.
-    binaries = [ (lib.getExe pkgs.nix) ];
+    binaries = [ (lib.getExe agentPkgs.nix) ];
   };
   githubNixProfileFile = pkgs.writeText "openshell-github-nix.json" (builtins.toJSON githubNixProfile);
 
