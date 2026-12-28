@@ -192,7 +192,10 @@ in
 assert lib.all (x: x) (lib.attrValues checks);
 pkgs.runCommand "openshell-nix-hm-eval"
   {
-    nativeBuildInputs = [ pkgs.jq ];
+    nativeBuildInputs = [
+      pkgs.jq
+      openshell.cli
+    ];
     launcher = launcherFor { };
     noProviderLauncher = launcherFor { policy.providers.opencode-go.enable = false; };
     setup = setupFor { };
@@ -384,6 +387,18 @@ pkgs.runCommand "openshell-nix-hm-eval"
     for profile in "$goProfile" "$githubProfile" "$githubNixProfile"; do
       category="$(jq -r '.category' "$profile")"
       grep -Fxq "$category" "$categoriesFile"
+    done
+
+    # Lint the actual HM-generated policies for both disabled and enabled
+    # permutations of the new MCP zones.
+    export HOME="$TMPDIR" XDG_CONFIG_HOME="$TMPDIR"
+    for p in \
+      "$defaultPolicy" \
+      "$nixPolicy" \
+      "$mcpNixPolicy" \
+      "$mcpOpenTofuPolicy" \
+      "$bothMcpPolicy"; do
+      openshell policy lint "$p"
     done
 
     cp "$resultFile" "$out"
