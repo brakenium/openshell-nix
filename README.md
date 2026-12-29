@@ -266,18 +266,22 @@ the `github-mcp` provider is omitted and `githubMcpAuth` has no token to inject,
 so the MCP server cannot authenticate.
 
 With `agent.nix.enable = true` as well, a third provider profile `github-nix`
-binds the **same** `GITHUB_PERSONAL_ACCESS_TOKEN` to the `nix` binary alone,
-read-only on `github.com` and its `codeload.github.com` tarball redirect target.
-The image's `nix.conf` carries
-`access-tokens = github.com=openshell:resolve:env:GITHUB_PERSONAL_ACCESS_TOKEN`;
+binds the **same** token value to the `nix` binary alone, read-only on
+`github.com` and its `codeload.github.com` tarball redirect target. It uses the
+provider-specific credential env key `GITHUB_NIX_PERSONAL_ACCESS_TOKEN` (the
+gateway rejects two attached providers that expose the same credential env
+key), while `credentialEnvFile` still defines the token as
+`GITHUB_PERSONAL_ACCESS_TOKEN`. The image's `nix.conf` carries
+`access-tokens = github.com=openshell:resolve:env:GITHUB_NIX_PERSONAL_ACCESS_TOKEN`;
 Nix presents that placeholder in its `Authorization` header and the gateway
 rewrites it into the real token, so locked `github:` flake inputs fetch
 authenticated (private repos work, and the shared egress IP's anonymous rate
 limit no longer applies) while the token itself never enters the image or the
 Nix store. Nix reads the placeholder from `nix.conf` rather than an env var,
 and the profiles' `binaries` lists keep the MCP server and Nix from presenting
-each other's binding. Rotation follows the github-mcp flow:
-`openshell provider update github-nix --credential GITHUB_PERSONAL_ACCESS_TOKEN`.
+each other's binding. Rotation follows the github-mcp flow, aliasing the
+provider-specific env key:
+`set -a; . <credentialEnvFile>; set +a; GITHUB_NIX_PERSONAL_ACCESS_TOKEN="$GITHUB_PERSONAL_ACCESS_TOKEN" openshell provider update github-nix --credential GITHUB_NIX_PERSONAL_ACCESS_TOKEN`.
 
 `mcp.nix` and `mcp.opentofu` are credential-less and add no provider: enabling
 them only adds the server package/binary to the image and policy, registers it

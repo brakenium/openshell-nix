@@ -210,7 +210,7 @@
                 agentImageFor pkgs { } [ "opencode-go" ]
                   {
                     nix = true;
-                    nixAccessTokens = [ "github.com=openshell:resolve:env:GITHUB_PERSONAL_ACCESS_TOKEN" ];
+                    nixAccessTokens = [ "github.com=openshell:resolve:env:GITHUB_NIX_PERSONAL_ACCESS_TOKEN" ];
                   };
             in
             pkgs.runCommand "openshell-nix-github-nix-conf"
@@ -219,7 +219,7 @@
                 plainConf = nixAgent.nixConf;
               }
               ''
-                grep -q 'access-tokens = github.com=openshell:resolve:env:GITHUB_PERSONAL_ACCESS_TOKEN' "$conf"
+                grep -q 'access-tokens = github.com=openshell:resolve:env:GITHUB_NIX_PERSONAL_ACCESS_TOKEN' "$conf"
                 ! grep -q 'access-tokens' "$plainConf"
                 test "${nixAgent.imageTag}" != "${githubNixAgent.imageTag}"
                 touch "$out"

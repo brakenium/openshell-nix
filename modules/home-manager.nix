@@ -35,7 +35,7 @@ let
     # Baked into the image nix.conf as `access-tokens` lines: the gateway
     # resolves this placeholder for the nix binary via githubNixProfile.
     nixAccessTokens = lib.optionals githubNixEnabled [
-      "github.com=openshell:resolve:env:GITHUB_PERSONAL_ACCESS_TOKEN"
+      "github.com=openshell:resolve:env:GITHUB_NIX_PERSONAL_ACCESS_TOKEN"
     ];
   };
   agent = agentFor agentPkgs agentExtras;
@@ -427,7 +427,7 @@ let
       {
         name = "access_token";
         description = "GitHub personal access token";
-        env_vars = [ "GITHUB_PERSONAL_ACCESS_TOKEN" ];
+        env_vars = [ "GITHUB_NIX_PERSONAL_ACCESS_TOKEN" ];
         required = true;
         auth_style = "bearer";
         header_name = "authorization";
@@ -567,7 +567,8 @@ let
       profileMarker = "profile-imported-github-nix";
       providerMarker = "provider-created-github-nix";
       secretFile = cfg.credentialEnvFile;
-      createArgs = "--credential GITHUB_PERSONAL_ACCESS_TOKEN";
+      createArgs = "--credential GITHUB_NIX_PERSONAL_ACCESS_TOKEN";
+      createEnv = ''GITHUB_NIX_PERSONAL_ACCESS_TOKEN="$GITHUB_PERSONAL_ACCESS_TOKEN" '';
       refreshArgs = "";
     };
 
@@ -728,12 +729,35 @@ let
               . "${p.secretFile}"
               set +a
             ''}
-            openshell provider create --name ${p.name} --type ${p.name} \
+            # shellcheck disable=SC2154  # sourced at activation
+            ${p.createEnv or ""}openshell provider create --name ${p.name} --type ${p.name} \
               ${p.createArgs} ${lib.concatMapStringsSep " " lib.escapeShellArg cfg.extraProviderCreateArgs}
             ${p.refreshArgs}
             touch "$stateDir/${p.providerMarker}"
           fi
         '') providerSpecs}
+
+        ${lib.optionalString githubNixEnabled ''
+          # Older installs stored github-nix under github-mcp's credential env
+          # key, which the gateway rejects when both providers attach to a
+          # sandbox. Move it to the provider-specific key once.
+          if [[ ! -e "$stateDir/provider-migrated-github-nix" ]]; then
+            if [[ ! -f "${cfg.credentialEnvFile}" ]]; then
+              echo "openshell-nix: secret env file ${cfg.credentialEnvFile} is missing" >&2
+              exit 1
+            fi
+            set -a
+            # shellcheck disable=SC1091  # sops file exists at activation, not build time
+            . "${cfg.credentialEnvFile}"
+            set +a
+            # shellcheck disable=SC2154  # sourced at activation
+            GITHUB_NIX_PERSONAL_ACCESS_TOKEN="$GITHUB_PERSONAL_ACCESS_TOKEN" \
+              openshell provider update github-nix \
+                --credential GITHUB_NIX_PERSONAL_ACCESS_TOKEN \
+                --credential GITHUB_PERSONAL_ACCESS_TOKEN=
+            touch "$stateDir/provider-migrated-github-nix"
+          fi
+        ''}
       ''}
     '';
   };
