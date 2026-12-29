@@ -228,13 +228,11 @@ let
     exceptions = lib.mapAttrs (
       _: e:
       lib.filterAttrs (_: v: v != null) {
-        inherit (e)
-          host
-          port
-          path
-          protocol
-          access
-          ;
+        host = e.host or null;
+        port = e.port or null;
+        path = e.path or null;
+        protocol = e.protocol or null;
+        access = e.access or null;
       }
     ) z.exceptions;
   }) (defaultZones // cfg.policy.zones);
